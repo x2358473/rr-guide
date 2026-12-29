@@ -8,11 +8,11 @@ on:
         required: false
         default: ""
         type: string
-      prerelease:
-        description: "Fetch prerelease assets from RROrg/rr-*"
+      upstream_tag:
+        description: "Upstream RROrg/rr release tag (leave empty for latest)"
         required: false
-        default: false
-        type: boolean
+        default: ""
+        type: string
       publish_release:
         description: "Create or update a GitHub Release with the built archives"
         required: false
@@ -46,7 +46,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            locales busybox dialog gettext sed gawk jq curl \
+            file locales busybox dialog gettext sed gawk jq curl \
             python-is-python3 libelf-dev qemu-utils parted dosfstools \
             cpio xz-utils lz4 lzma bzip2 gzip zstd zip unzip
 
@@ -54,57 +54,86 @@ jobs:
         shell: bash
         env:
           INPUT_VERSION: ${{ inputs.version }}
-          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_UPSTREAM_TAG: ${{ inputs.upstream_tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
+          set -eo pipefail
           BUILD_VER="${INPUT_VERSION}"
           if [ -z "${BUILD_VER}" ]; then
             BUILD_VER="$(tr -d '[:space:]' < VERSION)"
           fi
           echo "BUILD_VER=${BUILD_VER}" >> "${GITHUB_ENV}"
 
-          . scripts/func.sh "${GH_TOKEN}"
+          UPSTREAM_TAG="${INPUT_UPSTREAM_TAG}"
+          if [ -z "${UPSTREAM_TAG}" ]; then
+            UPSTREAM_TAG="$(curl -fsSL "https://api.github.com/repos/RROrg/rr/releases/latest" | jq -r '.tag_name')"
+          fi
+          if [ -z "${UPSTREAM_TAG}" ] || [ "${UPSTREAM_TAG}" = "null" ]; then
+            echo "ERROR: Failed to resolve upstream RROrg/rr release tag" >&2
+            exit 1
+          fi
+          echo "Using upstream RROrg/rr tag: ${UPSTREAM_TAG}, build version: ${BUILD_VER}"
 
+          rm -rf work work_update dist rr.img upstream.zip
+          mkdir -p work work_update dist
+
+          curl -fsSL --retry 3 \
+            "https://github.com/RROrg/rr/releases/download/${UPSTREAM_TAG}/rr-${UPSTREAM_TAG}.img.zip" \
+            -o upstream.zip
+          unzip -oq upstream.zip rr.img
+          rm -f upstream.zip
+
+          . scripts/func.sh
           convertpo2mo "files/initrd/opt/rr/lang"
 
-          rm -rf work work_update dist rr.img
-          mkdir -p work/mnt work/mnt/p2 work/mnt/p3 dist
-          cp -rf files/mnt/p1 work/mnt/p1
-          printf '%s\n' "${BUILD_VER}" > work/mnt/p1/RR_VERSION
+          LOOPX=""
+          cleanup() {
+            set +e
+            sudo umount /tmp/mnt/p1 2>/dev/null || true
+            sudo umount /tmp/mnt/p3 2>/dev/null || true
+            if [ -n "${LOOPX}" ]; then
+              sudo losetup --detach "${LOOPX}" 2>/dev/null || true
+              LOOPX=""
+            fi
+          }
+          trap cleanup EXIT
 
-          getBuildroot "work/mnt/p3" "${INPUT_PRERELEASE}"
-          getExtractor "work/mnt/p3/extractor"
-          getCKs "work/mnt/p3/cks" "${INPUT_PRERELEASE}"
-          getLKMs "work/mnt/p3/lkms" "${INPUT_PRERELEASE}"
-          getAddons "work/mnt/p3/addons" "${INPUT_PRERELEASE}"
-          getModules "work/mnt/p3/modules" "${INPUT_PRERELEASE}"
+          LOOPX="$(sudo losetup -f --show -P rr.img)"
+          sudo mkdir -p /tmp/mnt/p1 /tmp/mnt/p3
+          sudo mount "${LOOPX}p1" /tmp/mnt/p1
+          sudo mount "${LOOPX}p3" /tmp/mnt/p3
 
-          repackInitrd "work/mnt/p3/initrd-rr" "files/initrd"
+          sudo cp -rf files/mnt/p1/. /tmp/mnt/p1/
+          printf '%s\n' "${BUILD_VER}" | sudo tee /tmp/mnt/p1/RR_VERSION >/dev/null
 
-          gzip -dc "files/initrd/opt/rr/grub.img.gz" > rr.img
-          resizeImg rr.img +2560M
-          repackImg "work" "rr.img"
+          sudo cp -f /tmp/mnt/p3/initrd-rr work/initrd-rr
+          repackInitrd "work/initrd-rr" "files/initrd"
+          test -s work/initrd-rr
+          sudo cp -f work/initrd-rr /tmp/mnt/p3/initrd-rr
+
+          cp -f update-check.sh work_update/
+          cp -f update-list.yml work_update/
+          sudo cp -f /tmp/mnt/p1/RR_VERSION work_update/
+          sudo cp -f /tmp/mnt/p1/boot/grub/grub.cfg work_update/
+          sudo cp -f /tmp/mnt/p1/boot/grub/logo.png work_update/
+          sudo cp -f /tmp/mnt/p1/boot/grub/memtest work_update/
+          sudo cp -f /tmp/mnt/p1/EFI/BOOT/SynoBootLoader.conf work_update/
+          sudo cp -f /tmp/mnt/p1/EFI/BOOT/SynoBootLoader.efi work_update/
+          sudo cp -f /tmp/mnt/p3/bzImage-rr work_update/
+          cp -f work/initrd-rr work_update/initrd-rr
+          (
+            cd work_update
+            sha256sum * > ../sha256sum.tmp
+            mv ../sha256sum.tmp sha256sum
+            zip -9 "../dist/update-${BUILD_VER}.zip" *
+          )
+
+          sudo sync
+          cleanup
+          trap - EXIT
 
           sha256sum rr.img > "dist/rr-${BUILD_VER}.img.sha256"
           zip -9 "dist/rr-${BUILD_VER}.img.zip" rr.img
-
-          mkdir -p work_update
-          cp -f update-check.sh work_update/
-          cp -f update-list.yml work_update/
-          cp -f work/mnt/p1/RR_VERSION work_update/
-          cp -f work/mnt/p1/boot/grub/grub.cfg work_update/
-          cp -f work/mnt/p1/boot/grub/logo.png work_update/
-          cp -f work/mnt/p1/boot/grub/memtest work_update/
-          cp -f work/mnt/p1/EFI/BOOT/SynoBootLoader.conf work_update/
-          cp -f work/mnt/p1/EFI/BOOT/SynoBootLoader.efi work_update/
-          cp -f work/mnt/p3/bzImage-rr work_update/
-          cp -f work/mnt/p3/initrd-rr work_update/
-          (
-            cd work_update
-            sha256sum * > sha256sum
-            zip -9 "../dist/update-${BUILD_VER}.zip" *
-          )
 
           ls -lh dist/
 
