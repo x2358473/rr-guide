@@ -78,19 +78,21 @@ function getBuildroot() {
   local CACHE_FILE="/tmp/buildroot.zip"
   rm -f "${CACHE_FILE}"
   local TAG
+  local AUTH_ARGS=()
+  [ -n "${TOKEN}" ] && AUTH_ARGS=(-H "Authorization: Bearer ${TOKEN}")
   if [ "${2}" = "true" ]; then
-    TAG=$(curl -skL -H "Authorization: token ${TOKEN}" "${REPO}/rr-buildroot/releases" | jq -r ".[].tag_name" | sort -rV | head -1)
+    TAG=$(curl -skL "${AUTH_ARGS[@]}" "${REPO}/rr-buildroot/releases" | jq -r ".[].tag_name" | sort -rV | head -1)
   else
-    TAG=$(curl -skL -H "Authorization: token ${TOKEN}" "${REPO}/rr-buildroot/releases/latest" | jq -r ".tag_name")
+    TAG=$(curl -skL "${AUTH_ARGS[@]}" "${REPO}/rr-buildroot/releases/latest" | jq -r ".tag_name")
   fi
   while read -r ID NAME; do
     if [ "${NAME}" = "buildroot-${TAG}.zip" ]; then
       local STATUS
-      STATUS=$(curl -kL -w "%{http_code}" -H "Authorization: token ${TOKEN}" -H "Accept: application/octet-stream" "${REPO}/rr-buildroot/releases/assets/${ID}" -o "${CACHE_FILE}")
+      STATUS=$(curl -kL -w "%{http_code}" "${AUTH_ARGS[@]}" -H "Accept: application/octet-stream" "${REPO}/rr-buildroot/releases/assets/${ID}" -o "${CACHE_FILE}")
       echo "TAG=${TAG}; Status=${STATUS}"
       [ ${STATUS:-0} -ne 200 ] && exit 1
     fi
-  done <<<"$(curl -skL -H "Authorization: Bearer ${TOKEN}" "${REPO}/rr-buildroot/releases/tags/${TAG}" | jq -r '.assets[] | "\(.id) \(.name)"')"
+  done <<<"$(curl -skL "${AUTH_ARGS[@]}" "${REPO}/rr-buildroot/releases/tags/${TAG}" | jq -r '.assets[] | "\(.id) \(.name)"')"
   # Unzip Buildroot
   rm -rf "${CACHE_DIR}"
   mkdir -p "${CACHE_DIR}"
@@ -112,19 +114,21 @@ function getCKs() {
   local CACHE_FILE="/tmp/rr-cks.zip"
   rm -f "${CACHE_FILE}"
   local TAG
+  local AUTH_ARGS=()
+  [ -n "${TOKEN}" ] && AUTH_ARGS=(-H "Authorization: Bearer ${TOKEN}")
   if [ "${2}" = "true" ]; then
-    TAG=$(curl -skL -H "Authorization: token ${TOKEN}" "${REPO}/rr-cks/releases" | jq -r ".[].tag_name" | sort -rV | head -1)
+    TAG=$(curl -skL "${AUTH_ARGS[@]}" "${REPO}/rr-cks/releases" | jq -r ".[].tag_name" | sort -rV | head -1)
   else
-    TAG=$(curl -skL -H "Authorization: token ${TOKEN}" "${REPO}/rr-cks/releases/latest" | jq -r ".tag_name")
+    TAG=$(curl -skL "${AUTH_ARGS[@]}" "${REPO}/rr-cks/releases/latest" | jq -r ".tag_name")
   fi
   while read -r ID NAME; do
     if [ "${NAME}" = "rr-cks-${TAG}.zip" ]; then
       local STATUS
-      STATUS=$(curl -kL -w "%{http_code}" -H "Authorization: token ${TOKEN}" -H "Accept: application/octet-stream" "${REPO}/rr-cks/releases/assets/${ID}" -o "${CACHE_FILE}")
+      STATUS=$(curl -kL -w "%{http_code}" "${AUTH_ARGS[@]}" -H "Accept: application/octet-stream" "${REPO}/rr-cks/releases/assets/${ID}" -o "${CACHE_FILE}")
       echo "TAG=${TAG}; Status=${STATUS}"
       [ ${STATUS:-0} -ne 200 ] && exit 1
     fi
-  done <<<"$(curl -skL -H "Authorization: Bearer ${TOKEN}" "${REPO}/rr-cks/releases/tags/${TAG}" | jq -r '.assets[] | "\(.id) \(.name)"')"
+  done <<<"$(curl -skL "${AUTH_ARGS[@]}" "${REPO}/rr-cks/releases/tags/${TAG}" | jq -r '.assets[] | "\(.id) \(.name)"')"
   [ ! -f "${CACHE_FILE}" ] && exit 1
   # Unzip CKs
   rm -rf "${DEST_PATH}"
@@ -143,19 +147,21 @@ function getLKMs() {
   local CACHE_FILE="/tmp/rp-lkms.zip"
   rm -f "${CACHE_FILE}"
   local TAG
+  local AUTH_ARGS=()
+  [ -n "${TOKEN}" ] && AUTH_ARGS=(-H "Authorization: Bearer ${TOKEN}")
   if [ "${2}" = "true" ]; then
-    TAG=$(curl -skL -H "Authorization: token ${TOKEN}" "${REPO}/rr-lkms/releases" | jq -r ".[].tag_name" | sort -rV | head -1)
+    TAG=$(curl -skL "${AUTH_ARGS[@]}" "${REPO}/rr-lkms/releases" | jq -r ".[].tag_name" | sort -rV | head -1)
   else
-    TAG=$(curl -skL -H "Authorization: token ${TOKEN}" "${REPO}/rr-lkms/releases/latest" | jq -r ".tag_name")
+    TAG=$(curl -skL "${AUTH_ARGS[@]}" "${REPO}/rr-lkms/releases/latest" | jq -r ".tag_name")
   fi
   while read -r ID NAME; do
     if [ "${NAME}" = "rp-lkms-${TAG}.zip" ]; then
       local STATUS
-      STATUS=$(curl -kL -w "%{http_code}" -H "Authorization: token ${TOKEN}" -H "Accept: application/octet-stream" "${REPO}/rr-lkms/releases/assets/${ID}" -o "${CACHE_FILE}")
+      STATUS=$(curl -kL -w "%{http_code}" "${AUTH_ARGS[@]}" -H "Accept: application/octet-stream" "${REPO}/rr-lkms/releases/assets/${ID}" -o "${CACHE_FILE}")
       echo "TAG=${TAG}; Status=${STATUS}"
       [ ${STATUS:-0} -ne 200 ] && exit 1
     fi
-  done <<<"$(curl -skL -H "Authorization: Bearer ${TOKEN}" "${REPO}/rr-lkms/releases/tags/${TAG}" | jq -r '.assets[] | "\(.id) \(.name)"')"
+  done <<<"$(curl -skL "${AUTH_ARGS[@]}" "${REPO}/rr-lkms/releases/tags/${TAG}" | jq -r '.assets[] | "\(.id) \(.name)"')"
   [ ! -f "${CACHE_FILE}" ] && exit 1
   # Unzip LKMs
   rm -rf "${DEST_PATH}"
@@ -174,19 +180,21 @@ function getAddons() {
   local CACHE_DIR="/tmp/addons"
   local CACHE_FILE="/tmp/addons.zip"
   local TAG
+  local AUTH_ARGS=()
+  [ -n "${TOKEN}" ] && AUTH_ARGS=(-H "Authorization: Bearer ${TOKEN}")
   if [ "${2}" = "true" ]; then
-    TAG=$(curl -skL -H "Authorization: token ${TOKEN}" "${REPO}/rr-addons/releases" | jq -r ".[].tag_name" | sort -rV | head -1)
+    TAG=$(curl -skL "${AUTH_ARGS[@]}" "${REPO}/rr-addons/releases" | jq -r ".[].tag_name" | sort -rV | head -1)
   else
-    TAG=$(curl -skL -H "Authorization: token ${TOKEN}" "${REPO}/rr-addons/releases/latest" | jq -r ".tag_name")
+    TAG=$(curl -skL "${AUTH_ARGS[@]}" "${REPO}/rr-addons/releases/latest" | jq -r ".tag_name")
   fi
   while read -r ID NAME; do
     if [ "${NAME}" = "addons-${TAG}.zip" ]; then
       local STATUS
-      STATUS=$(curl -kL -w "%{http_code}" -H "Authorization: token ${TOKEN}" -H "Accept: application/octet-stream" "${REPO}/rr-addons/releases/assets/${ID}" -o "${CACHE_FILE}")
+      STATUS=$(curl -kL -w "%{http_code}" "${AUTH_ARGS[@]}" -H "Accept: application/octet-stream" "${REPO}/rr-addons/releases/assets/${ID}" -o "${CACHE_FILE}")
       echo "TAG=${TAG}; Status=${STATUS}"
       [ ${STATUS:-0} -ne 200 ] && exit 1
     fi
-  done <<<"$(curl -skL -H "Authorization: Bearer ${TOKEN}" "${REPO}/rr-addons/releases/tags/${TAG}" | jq -r '.assets[] | "\(.id) \(.name)"')"
+  done <<<"$(curl -skL "${AUTH_ARGS[@]}" "${REPO}/rr-addons/releases/tags/${TAG}" | jq -r '.assets[] | "\(.id) \(.name)"')"
   [ ! -f "${CACHE_FILE}" ] && exit 1
   rm -rf "${DEST_PATH}"
   mkdir -p "${DEST_PATH}"
@@ -216,23 +224,25 @@ function getAddons() {
 # $2 (true|false[d]) include prerelease
 function getModules() {
   echo "Getting Modules begin"
-  local DEST_PATH="${1:-addons}"
+  local DEST_PATH="${1:-modules}"
   local CACHE_FILE="/tmp/modules.zip"
   rm -f "${CACHE_FILE}"
   local TAG
+  local AUTH_ARGS=()
+  [ -n "${TOKEN}" ] && AUTH_ARGS=(-H "Authorization: Bearer ${TOKEN}")
   if [ "${2}" = "true" ]; then
-    TAG=$(curl -skL -H "Authorization: token ${TOKEN}" "${REPO}/rr-modules/releases" | jq -r ".[].tag_name" | sort -rV | head -1)
+    TAG=$(curl -skL "${AUTH_ARGS[@]}" "${REPO}/rr-modules/releases" | jq -r ".[].tag_name" | sort -rV | head -1)
   else
-    TAG=$(curl -skL -H "Authorization: token ${TOKEN}" "${REPO}/rr-modules/releases/latest" | jq -r ".tag_name")
+    TAG=$(curl -skL "${AUTH_ARGS[@]}" "${REPO}/rr-modules/releases/latest" | jq -r ".tag_name")
   fi
   while read -r ID NAME; do
     if [ "${NAME}" = "modules-${TAG}.zip" ]; then
       local STATUS
-      STATUS=$(curl -kL -w "%{http_code}" -H "Authorization: token ${TOKEN}" -H "Accept: application/octet-stream" "${REPO}/rr-modules/releases/assets/${ID}" -o "${CACHE_FILE}")
+      STATUS=$(curl -kL -w "%{http_code}" "${AUTH_ARGS[@]}" -H "Accept: application/octet-stream" "${REPO}/rr-modules/releases/assets/${ID}" -o "${CACHE_FILE}")
       echo "TAG=${TAG}; Status=${STATUS}"
       [ ${STATUS:-0} -ne 200 ] && exit 1
     fi
-  done <<<"$(curl -skL -H "Authorization: Bearer ${TOKEN}" "${REPO}/rr-modules/releases/tags/${TAG}" | jq -r '.assets[] | "\(.id) \(.name)"')"
+  done <<<"$(curl -skL "${AUTH_ARGS[@]}" "${REPO}/rr-modules/releases/tags/${TAG}" | jq -r '.assets[] | "\(.id) \(.name)"')"
   [ ! -f "${CACHE_FILE}" ] && exit 1
   # Unzip Modules
   rm -rf "${DEST_PATH}"

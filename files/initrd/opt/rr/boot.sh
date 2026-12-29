@@ -275,6 +275,10 @@ if [ "${DT}" = "true" ] && ! echo "purley broadwellnkv2 epyc7002 epyc7003 epyc70
 #  CMDLINE['scsi_mod.scan']="sync"  # TODO: redpill panic of vmware scsi? (add to cmdline)
 fi
 
+PCI_NET_IDS="$(lspci -nd ::200 2>/dev/null | grep -Eo '[0-9a-fA-F]{4}:[0-9a-fA-F]{4}' | tr '[:upper:]' '[:lower:]' | sort -u || true)"
+SELECTED_MODULES="$(readConfigMap "modules" "${USER_CONFIG_FILE}" 2>/dev/null | awk -F': ' '{print $1}' || true)"
+CMDLINE['modprobe.blacklist']="$(resolveRealtekModBlacklist "${CMDLINE['modprobe.blacklist']}" "${SELECTED_MODULES}" "${PCI_NET_IDS}")"
+
 if echo "broadwell broadwellnk broadwellnkv2 icelaked purley" | grep -wq "${PLATFORM}"; then
   CMDLINE['initcall_blacklist']="i2c_i801_init"
 fi

@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - '.github/workflows/config-plan.yml'
+      - 'files/initrd/opt/rr/boot.sh'
+      - 'files/initrd/opt/rr/include/modules.sh'
+      - 'files/initrd/opt/rr/platforms.yml'
       - 'files/initrd/opt/rr/menu.sh'
       - 'files/initrd/opt/rr/include/configFile.sh'
       - 'files/initrd/opt/rr/include/userConfigEditor.sh'
@@ -34,8 +37,11 @@ jobs:
           echo "$PWD" >> "$GITHUB_PATH"
       - name: Test configuration edits and driver preview
         run: |
+          bash -n files/initrd/opt/rr/boot.sh
+          bash -n files/initrd/opt/rr/include/modules.sh
           bash -n files/initrd/opt/rr/menu.sh
           bash -n files/initrd/opt/rr/include/configFile.sh
           bash -n files/initrd/opt/rr/include/userConfigEditor.sh
+          bash tests/test_realtek_blacklist.sh
           bash tests/test_edit_user_config.sh
           python3 -m unittest discover -s tests -p 'test_driver_plan.py' -v

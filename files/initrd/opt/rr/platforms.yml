@@ -23,6 +23,8 @@ synoinfo: &synoinfo
   maxlanport: "8"
   netif_seq: ""
   buzzeroffen: "0xffff"
+  sata_deep_sleep_en: "no"
+  satadeepsleeptimer: "0"
 
 productvers4-70: &productvers4-70
   "7.0":

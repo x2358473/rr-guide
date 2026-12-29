@@ -1,0 +1,130 @@
+name: Build RR Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Build version tag (leave empty to use VERSION file)"
+        required: false
+        default: ""
+        type: string
+      prerelease:
+        description: "Fetch prerelease assets from RROrg/rr-*"
+        required: false
+        default: false
+        type: boolean
+      publish_release:
+        description: "Create or update a GitHub Release with the built archives"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run syntax and regression tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n files/initrd/opt/rr/boot.sh
+          bash -n files/initrd/opt/rr/init.sh
+          bash -n files/initrd/opt/rr/ramdisk-patch.sh
+          bash -n files/initrd/opt/rr/include/modules.sh
+          bash -n scripts/func.sh
+          bash tests/test_realtek_blacklist.sh
+          python3 -m unittest discover -s tests -p 'test_driver_plan.py' -v
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            locales busybox dialog gettext sed gawk jq curl \
+            python-is-python3 libelf-dev qemu-utils parted dosfstools \
+            cpio xz-utils lz4 lzma bzip2 gzip zstd zip unzip
+
+      - name: Build RR image and update archive
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BUILD_VER="${INPUT_VERSION}"
+          if [ -z "${BUILD_VER}" ]; then
+            BUILD_VER="$(tr -d '[:space:]' < VERSION)"
+          fi
+          echo "BUILD_VER=${BUILD_VER}" >> "${GITHUB_ENV}"
+
+          . scripts/func.sh "${GH_TOKEN}"
+
+          convertpo2mo "files/initrd/opt/rr/lang"
+
+          rm -rf work work_update dist rr.img
+          mkdir -p work/mnt work/mnt/p2 work/mnt/p3 dist
+          cp -rf files/mnt/p1 work/mnt/p1
+          printf '%s\n' "${BUILD_VER}" > work/mnt/p1/RR_VERSION
+
+          getBuildroot "work/mnt/p3" "${INPUT_PRERELEASE}"
+          getExtractor "work/mnt/p3/extractor"
+          getCKs "work/mnt/p3/cks" "${INPUT_PRERELEASE}"
+          getLKMs "work/mnt/p3/lkms" "${INPUT_PRERELEASE}"
+          getAddons "work/mnt/p3/addons" "${INPUT_PRERELEASE}"
+          getModules "work/mnt/p3/modules" "${INPUT_PRERELEASE}"
+
+          repackInitrd "work/mnt/p3/initrd-rr" "files/initrd"
+
+          gzip -dc "files/initrd/opt/rr/grub.img.gz" > rr.img
+          resizeImg rr.img +2560M
+          repackImg "work" "rr.img"
+
+          sha256sum rr.img > "dist/rr-${BUILD_VER}.img.sha256"
+          zip -9 "dist/rr-${BUILD_VER}.img.zip" rr.img
+
+          mkdir -p work_update
+          cp -f update-check.sh work_update/
+          cp -f update-list.yml work_update/
+          cp -f work/mnt/p1/RR_VERSION work_update/
+          cp -f work/mnt/p1/boot/grub/grub.cfg work_update/
+          cp -f work/mnt/p1/boot/grub/logo.png work_update/
+          cp -f work/mnt/p1/boot/grub/memtest work_update/
+          cp -f work/mnt/p1/EFI/BOOT/SynoBootLoader.conf work_update/
+          cp -f work/mnt/p1/EFI/BOOT/SynoBootLoader.efi work_update/
+          cp -f work/mnt/p3/bzImage-rr work_update/
+          cp -f work/mnt/p3/initrd-rr work_update/
+          (
+            cd work_update
+            sha256sum * > sha256sum
+            zip -9 "../dist/update-${BUILD_VER}.zip" *
+          )
+
+          ls -lh dist/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rr-build-${{ env.BUILD_VER }}
+          path: dist/*
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "${BUILD_VER}" >/dev/null 2>&1; then
+            gh release upload "${BUILD_VER}" dist/* --clobber
+          else
+            gh release create "${BUILD_VER}" dist/* \
+              --title "RR ${BUILD_VER}" \
+              --notes "Built from ${GITHUB_REPOSITORY}@${GITHUB_SHA}"
+          fi

@@ -232,3 +232,49 @@ function getdepends() {
   echo "${KONAME}"
   rm -rf "${UNPATH}"
 }
+
+###############################################################################
+# Append r8169_lk to modprobe.blacklist when r8168 is selected and the host has
+# a Realtek NIC claimed by both r8168 and r8169_lk, without any r8169_lk-only NIC.
+# 1 - current comma-separated blacklist
+# 2 - selected module names (newline or space separated)
+# 3 - host PCI network vendor:device IDs (newline or space separated)
+function resolveRealtekModBlacklist() {
+  local CURRENT="${1:-}"
+  local SELECTED="${2:-}"
+  local PCI_IDS="${3:-}"
+  local HAS_R8168_MOD=0
+  local HAS_R8168_NIC=0
+  local HAS_R8169_LK_ONLY=0
+  local ITEM
+
+  for ITEM in ${SELECTED}; do
+    if [ "${ITEM}" = "r8168" ]; then
+      HAS_R8168_MOD=1
+      break
+    fi
+  done
+
+  if [ "${HAS_R8168_MOD}" -eq 1 ]; then
+    PCI_IDS="$(printf '%s' "${PCI_IDS}" | tr '[:upper:]' '[:lower:]')"
+    for ITEM in ${PCI_IDS}; do
+      case "${ITEM}" in
+        10ec:8168|10ec:8161|10ec:2600|10ec:2502)
+          HAS_R8168_NIC=1
+          ;;
+        10ec:8136|16ec:0116|1259:c107|0001:8168|10ff:8168)
+          HAS_R8169_LK_ONLY=1
+          ;;
+      esac
+    done
+  fi
+
+  if [ "${HAS_R8168_MOD}" -eq 1 ] && [ "${HAS_R8168_NIC}" -eq 1 ] && [ "${HAS_R8169_LK_ONLY}" -eq 0 ]; then
+    if ! printf '%s\n' "${CURRENT}" | grep -Eq '(^|,)r8169_lk(,|$)'; then
+      [ -n "${CURRENT}" ] && CURRENT+=","
+      CURRENT+="r8169_lk"
+    fi
+  fi
+
+  printf '%s\n' "${CURRENT}"
+}
