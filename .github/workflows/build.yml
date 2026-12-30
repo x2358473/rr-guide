@@ -45,6 +45,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          command -v shellcheck >/dev/null || (sudo apt-get update && sudo apt-get install -y shellcheck)
           bash -n files/initrd/opt/rr/boot.sh
           bash -n files/initrd/opt/rr/init.sh
           bash -n files/initrd/opt/rr/ramdisk-patch.sh
@@ -55,13 +56,31 @@ jobs:
           bash -n files/initrd/opt/rr/include/modules.sh
           bash -n files/initrd/opt/rr/include/configFile.sh
           bash -n files/initrd/opt/rr/include/userConfigEditor.sh
+          bash -n files/initrd/opt/rr/include/dsmTools.sh
+          bash -n files/initrd/opt/rr/include/update.sh
           bash -n scripts/func.sh
           bash -n scripts/pve.sh
+          shellcheck -S error \
+            files/initrd/opt/rr/boot.sh \
+            files/initrd/opt/rr/init.sh \
+            files/initrd/opt/rr/ramdisk-patch.sh \
+            files/initrd/opt/rr/zimage-patch.sh \
+            files/initrd/opt/rr/menu.sh \
+            files/initrd/opt/rr/include/consts.sh \
+            files/initrd/opt/rr/include/functions.sh \
+            files/initrd/opt/rr/include/modules.sh \
+            files/initrd/opt/rr/include/configFile.sh \
+            files/initrd/opt/rr/include/userConfigEditor.sh \
+            files/initrd/opt/rr/include/dsmTools.sh \
+            files/initrd/opt/rr/include/update.sh \
+            scripts/func.sh \
+            scripts/pve.sh
           python3 -m py_compile files/initrd/opt/rr/include/functions.py files/initrd/opt/rr/rrctl
           bash tests/test_realtek_blacklist.sh
           bash tests/test_edit_user_config.sh
           bash tests/test_p0_fixes.sh
           bash tests/test_p1_features.sh
+          bash tests/test_p2_features.sh
           python3 -m unittest discover -s tests -p 'test_*.py' -v
 
       - name: Install build dependencies
@@ -108,6 +127,8 @@ jobs:
           . scripts/func.sh
           rm -rf work/initrd_overlay
           cp -a files/initrd work/initrd_overlay
+          mkdir -p work/initrd_overlay/opt/rr/data
+          cp -f docs/models.json docs/pats.json work/initrd_overlay/opt/rr/data/
           convertpo2mo "work/initrd_overlay/opt/rr/lang"
           find work/initrd_overlay/opt/rr/lang -type f \( -name '*.po' -o -name '*.pot' \) -delete
           sed -i -E "s|^RR_VERSION=.*|RR_VERSION=\"${BUILD_VER}\"|" work/initrd_overlay/opt/rr/include/consts.sh

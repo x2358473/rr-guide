@@ -258,6 +258,128 @@ class SynologyParserTest(unittest.TestCase):
             {"7.2.2-72806-0": {"url": "https://cndl.synology.cn/test.pat", "sum": "abcd"}},
         )
 
+    def test_offline_models_from_repo_docs(self):
+        models = fn._load_offline_models(["epyc7002"])
+        self.assertTrue(models)
+        self.assertTrue(any(m["name"] == "SA6400" and m["arch"] == "epyc7002" for m in models))
+
+    def test_offline_pats_from_repo_docs(self):
+        pats = fn._load_offline_pats("DS1019+", "7.2")
+        self.assertTrue(pats)
+        self.assertTrue(all(k.startswith("7.2") for k in pats))
+        first = next(iter(pats.values()))
+        self.assertIn("url", first)
+        self.assertIn("sum", first)
+
+    def test_getmodels_falls_back_to_offline_catalog(self):
+        import tempfile
+
+        class FailingSession:
+            def mount(self, *_a, **_kw):
+                pass
+
+            def get(self, *_a, **_kw):
+                raise RuntimeError("offline")
+
+        fake_requests = types.ModuleType("requests")
+        fake_requests.Session = FailingSession
+        fake_adapters = types.ModuleType("requests.adapters")
+        fake_adapters.HTTPAdapter = lambda **_kw: object()
+        fake_pkg = types.ModuleType("requests.packages")
+        fake_pkg_u3 = types.ModuleType("requests.packages.urllib3")
+        fake_pkg_u3_util = types.ModuleType("requests.packages.urllib3.util")
+        fake_pkg_u3_retry = types.ModuleType("requests.packages.urllib3.util.retry")
+        fake_pkg_u3_retry.Retry = lambda **_kw: object()
+        fake_urllib3 = types.ModuleType("urllib3")
+        fake_urllib3.disable_warnings = lambda *_a, **_kw: None
+        fake_urllib3.exceptions = types.SimpleNamespace(InsecureRequestWarning=Warning)
+
+        stubs = {
+            "requests": fake_requests,
+            "requests.adapters": fake_adapters,
+            "requests.packages": fake_pkg,
+            "requests.packages.urllib3": fake_pkg_u3,
+            "requests.packages.urllib3.util": fake_pkg_u3_util,
+            "requests.packages.urllib3.util.retry": fake_pkg_u3_retry,
+            "urllib3": fake_urllib3,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            (pathlib.Path(tmp) / "models.json").write_text(
+                json.dumps({"apollolake": {"models": ["DS918+"]}, "epyc7002": {"models": ["SA6400"]}}),
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with mock.patch.dict(sys.modules, stubs), \
+                 mock.patch.dict("os.environ", {"RR_OFFLINE_DATA_DIR": tmp}), \
+                 mock.patch.object(fn, "_resolve_and_set_hosts", return_value=True), \
+                 mock.patch("sys.stdout", buf):
+                fn.getmodels("apollolake")
+            self.assertEqual(json.loads(buf.getvalue()), [{"name": "DS918+", "arch": "apollolake"}])
+
+    def test_getpats4mv_falls_back_to_offline_catalog(self):
+        import tempfile
+
+        class FailingSession:
+            def mount(self, *_a, **_kw):
+                pass
+
+            def get(self, *_a, **_kw):
+                raise RuntimeError("offline")
+
+            def head(self, *_a, **_kw):
+                raise RuntimeError("offline")
+
+        fake_requests = types.ModuleType("requests")
+        fake_requests.Session = FailingSession
+        fake_adapters = types.ModuleType("requests.adapters")
+        fake_adapters.HTTPAdapter = lambda **_kw: object()
+        fake_pkg = types.ModuleType("requests.packages")
+        fake_pkg_u3 = types.ModuleType("requests.packages.urllib3")
+        fake_pkg_u3_util = types.ModuleType("requests.packages.urllib3.util")
+        fake_pkg_u3_retry = types.ModuleType("requests.packages.urllib3.util.retry")
+        fake_pkg_u3_retry.Retry = lambda **_kw: object()
+        fake_urllib3 = types.ModuleType("urllib3")
+        fake_urllib3.disable_warnings = lambda *_a, **_kw: None
+        fake_urllib3.exceptions = types.SimpleNamespace(InsecureRequestWarning=Warning)
+
+        stubs = {
+            "requests": fake_requests,
+            "requests.adapters": fake_adapters,
+            "requests.packages": fake_pkg,
+            "requests.packages.urllib3": fake_pkg_u3,
+            "requests.packages.urllib3.util": fake_pkg_u3_util,
+            "requests.packages.urllib3.util.retry": fake_pkg_u3_retry,
+            "urllib3": fake_urllib3,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            (pathlib.Path(tmp) / "pats.json").write_text(
+                json.dumps({
+                    "DS920+": {
+                        "7.2.2-72806-0": {"url": "https://example.invalid/72.pat?tok=1", "sum": "aaaa"},
+                        "7.3.0-81180-0": {"url": "https://example.invalid/73.pat", "sum": "bbbb"},
+                    }
+                }),
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with mock.patch.dict(sys.modules, stubs), \
+                 mock.patch.dict("os.environ", {"RR_OFFLINE_DATA_DIR": tmp}), \
+                 mock.patch.object(fn, "_resolve_and_set_hosts", return_value=True), \
+                 mock.patch("sys.stdout", buf):
+                fn.getpats4mv("DS920+", "7.2")
+            self.assertEqual(
+                json.loads(buf.getvalue()),
+                {"7.2.2-72806-0": {"url": "https://example.invalid/72.pat", "sum": "aaaa"}},
+            )
+            # Non-matching version prefix falls back to all valid entries for the model
+            buf2 = io.StringIO()
+            with mock.patch.dict(sys.modules, stubs), \
+                 mock.patch.dict("os.environ", {"RR_OFFLINE_DATA_DIR": tmp}), \
+                 mock.patch.object(fn, "_resolve_and_set_hosts", return_value=True), \
+                 mock.patch("sys.stdout", buf2):
+                fn.getpats4mv("DS920+", "6.2")
+            self.assertEqual(set(json.loads(buf2.getvalue()).keys()), {"7.3.0-81180-0", "7.2.2-72806-0"})
+
 
 if __name__ == "__main__":
     unittest.main()

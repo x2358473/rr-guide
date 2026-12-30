@@ -112,18 +112,18 @@ COPY_PAT_LINE="$(grep -nF 'cp -f "${PAT_PATH}" "${PART3_PATH}/dl/${MODEL}-${PROD
 [ -n "${PARSE_PAT_LINE}" ] && [ -n "${COPY_PAT_LINE}" ] && [ "${PARSE_PAT_LINE}" -lt "${COPY_PAT_LINE}" ] \
   || fail "ParsePat must call setConfigFromDSM before copying PAT"
 
-grep -qF 'once.d/resetDSMPassword.sh' "${RR_DIR}/menu.sh" || fail "resetDSMPassword must write resetDSMPassword.sh"
-grep -qF 's|list=.*$|list=|; s|type=.*$|type=none|' "${RR_DIR}/menu.sh" || fail "resetDSMPassword sed regex not fixed"
+grep -qF 'once.d/resetDSMPassword.sh' "${RR_DIR}/include/dsmTools.sh" || fail "resetDSMPassword must write resetDSMPassword.sh"
+grep -qF 's|list=.*$|list=|; s|type=.*$|type=none|' "${RR_DIR}/include/dsmTools.sh" || fail "resetDSMPassword sed regex not fixed"
 grep -qF 'blockdev --getsize64 "${TODESK}"' "${RR_DIR}/menu.sh" || fail "cloneBootloaderDisk must use blockdev --getsize64"
 if grep -qF 'opkg install failed' "${RR_DIR}/menu.sh" && grep 'opkg install failed' "${RR_DIR}/menu.sh" | grep -qF 'DTC_ERRLOG'; then
   fail "InstallDevTools still references DTC_ERRLOG"
 fi
 grep 'opkg install failed' "${RR_DIR}/menu.sh" | grep -qF 'LOG_FILE' || fail "InstallDevTools must reference LOG_FILE"
-grep -qF 'RR_UPDATE_REPO=' "${RR_DIR}/menu.sh" || fail "updateMenu must use configurable RR_UPDATE_REPO"
-grep -qF 'rm -f ${PART3_PATH}/update*.zip ${TMP_PATH}/update*.zip' "${RR_DIR}/menu.sh" || fail "updateMenu local upload cleanup not fixed"
+grep -qF 'RR_UPDATE_REPO=' "${RR_DIR}/include/update.sh" || fail "updateMenu must use configurable RR_UPDATE_REPO"
+grep -qF 'rm -f ${PART3_PATH}/update*.zip ${TMP_PATH}/update*.zip' "${RR_DIR}/include/update.sh" || fail "updateMenu local upload cleanup not fixed"
 
 # Check updateRR runs sha256sum before rm -f "${1}"
-UPDATE_RR_BLOCK="$(awk '/^function updateRR\(\)/{f=1} /^function updateAddons\(\)/{f=0} f' "${RR_DIR}/menu.sh")"
+UPDATE_RR_BLOCK="$(awk '/^function updateRR\(\)/{f=1} /^function updateAddons\(\)/{f=0} f' "${RR_DIR}/include/update.sh")"
 SHA_LINE="$(printf '%s\n' "${UPDATE_RR_BLOCK}" | grep -nF 'sha256sum --status -c sha256sum' | head -n 1 | cut -d: -f1)"
 RM_LINE="$(printf '%s\n' "${UPDATE_RR_BLOCK}" | grep -nF 'rm -f "${1}"' | head -n 1 | cut -d: -f1)"
 [ -n "${SHA_LINE}" ] && [ -n "${RM_LINE}" ] && [ "${SHA_LINE}" -lt "${RM_LINE}" ] \

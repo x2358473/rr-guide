@@ -106,6 +106,74 @@ def _resolve_and_set_hosts(domain):
     return False
 
 
+def _find_offline_data_file(filename):
+    candidates = []
+    override_dir = os.environ.get("RR_OFFLINE_DATA_DIR", "").strip()
+    if override_dir:
+        candidates.append(os.path.join(override_dir, filename))
+    candidates.append(os.path.join(WORK_PATH, "..", "data", filename))
+    candidates.append(os.path.join(WORK_PATH, "..", "..", "..", "..", "..", "docs", filename))
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def _load_offline_models(platforms_list=None):
+    import json
+    path = _find_offline_data_file("models.json")
+    if not path:
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return []
+    if not isinstance(data, dict):
+        return []
+    wanted = {p.lower() for p in (platforms_list or []) if p}
+    models = []
+    seen = set()
+    for arch, entry in data.items():
+        if wanted and arch.lower() not in wanted:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        for name in entry.get("models", []):
+            if isinstance(name, str) and name and name not in seen:
+                seen.add(name)
+                models.append({"name": name, "arch": arch})
+    models.sort(key=lambda k: (k["arch"], k["name"]))
+    return models
+
+
+def _load_offline_pats(model, version):
+    import json
+    path = _find_offline_data_file("pats.json")
+    if not path:
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    model_entries = data.get(model)
+    if not isinstance(model_entries, dict):
+        return {}
+    valid = {}
+    for k, v in model_entries.items():
+        if isinstance(v, dict) and isinstance(v.get("url"), str) and v["url"]:
+            valid[k] = {
+                "url": v["url"].split("?")[0],
+                "sum": v.get("sum", "0" * 32),
+            }
+    matched = {k: v for k, v in valid.items() if str(k).startswith(version)}
+    selected = matched if matched else valid
+    return {k: selected[k] for k in sorted(selected.keys(), reverse=True)}
+
+
 def __fullversion(ver):
     arr = ver.split('-')
     a, b, c = (arr[0].split('.') + ['0', '0', '0'])[:3]
@@ -351,8 +419,12 @@ def getmodels(platforms=None):
         models.sort(key=lambda k: (k["arch"], k["name"]))
 
     except Exception as e:
-        # click.echo(f"Error: {e}")
-        pass
+        click.echo(f"Error: {e}", err=True)
+
+    if not models:
+        models = _load_offline_models(PS)
+        if models:
+            click.echo("Using offline models.json fallback", err=True)
 
     print(json.dumps(models, indent=4))
 
@@ -474,6 +546,11 @@ def getpats4mv(model, version):
         except Exception as e:
             click.echo(f"Error: {host}: {e}", err=True)
             continue
+
+    if not pats:
+        pats = _load_offline_pats(model, version)
+        if pats:
+            click.echo("Using offline pats.json fallback", err=True)
 
     pats = {k: pats[k] for k in sorted(pats.keys(), reverse=True)}
     print(json.dumps(pats, indent=4))
