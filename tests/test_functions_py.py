@@ -24,7 +24,7 @@ def _load_functions_module():
 
             def _command(*a, **kw):
                 def _decorator(fn):
-                    return fn
+                    return types.SimpleNamespace(callback=fn)
                 return _decorator
 
             class _CliStub:
@@ -47,6 +47,10 @@ def _load_functions_module():
 
 
 fn = _load_functions_module()
+
+
+def _invoke_callback(cmd, *args, **kwargs):
+    return getattr(cmd, "callback", cmd)(*args, **kwargs)
 
 
 class SynologyParserTest(unittest.TestCase):
@@ -249,7 +253,7 @@ class SynologyParserTest(unittest.TestCase):
         with mock.patch.dict(sys.modules, stubs), \
              mock.patch.object(fn, "_resolve_and_set_hosts", return_value=True), \
              mock.patch("sys.stdout", buf):
-            fn.getpats4mv("DS920+", "7.2")
+            _invoke_callback(fn.getpats4mv, "DS920+", "7.2")
 
         self.assertTrue(any("www.synology.com" in u for u in calls))
         self.assertTrue(any("www.synology.cn" in u for u in calls))
@@ -313,7 +317,7 @@ class SynologyParserTest(unittest.TestCase):
                  mock.patch.dict("os.environ", {"RR_OFFLINE_DATA_DIR": tmp}), \
                  mock.patch.object(fn, "_resolve_and_set_hosts", return_value=True), \
                  mock.patch("sys.stdout", buf):
-                fn.getmodels("apollolake")
+                _invoke_callback(fn.getmodels, "apollolake")
             self.assertEqual(json.loads(buf.getvalue()), [{"name": "DS918+", "arch": "apollolake"}])
 
     def test_getpats4mv_falls_back_to_offline_catalog(self):
@@ -366,7 +370,7 @@ class SynologyParserTest(unittest.TestCase):
                  mock.patch.dict("os.environ", {"RR_OFFLINE_DATA_DIR": tmp}), \
                  mock.patch.object(fn, "_resolve_and_set_hosts", return_value=True), \
                  mock.patch("sys.stdout", buf):
-                fn.getpats4mv("DS920+", "7.2")
+                _invoke_callback(fn.getpats4mv, "DS920+", "7.2")
             self.assertEqual(
                 json.loads(buf.getvalue()),
                 {"7.2.2-72806-0": {"url": "https://example.invalid/72.pat", "sum": "aaaa"}},
@@ -377,7 +381,7 @@ class SynologyParserTest(unittest.TestCase):
                  mock.patch.dict("os.environ", {"RR_OFFLINE_DATA_DIR": tmp}), \
                  mock.patch.object(fn, "_resolve_and_set_hosts", return_value=True), \
                  mock.patch("sys.stdout", buf2):
-                fn.getpats4mv("DS920+", "6.2")
+                _invoke_callback(fn.getpats4mv, "DS920+", "6.2")
             self.assertEqual(set(json.loads(buf2.getvalue()).keys()), {"7.3.0-81180-0", "7.2.2-72806-0"})
 
 
