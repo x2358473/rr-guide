@@ -30,7 +30,20 @@ if [ "${KERNEL}" = "custom" ]; then
   KVER="$(readConfigKey "kver" "${USER_CONFIG_FILE}")"
   KPRE="$(readConfigKey "kpre" "${USER_CONFIG_FILE}")"
   # Extract bzImage
-  gzip -dc "${CKS_PATH}/bzImage-${PLATFORM}-${KPRE:+${KPRE}-}${KVER}.gz" >"${MOD_ZIMAGE_FILE}"
+  CK_FILE="${CKS_PATH}/bzImage-${PLATFORM}-${KPRE:+${KPRE}-}${KVER}.gz"
+  if [ ! -f "${CK_FILE}" ]; then
+    echo "ERROR: ${CK_FILE} not found!" >"${LOG_FILE}"
+    exit 1
+  fi
+  gzip -dc "${CK_FILE}" >"${MOD_ZIMAGE_FILE}" 2>"${LOG_FILE}" || {
+    rm -f "${MOD_ZIMAGE_FILE}"
+    exit 1
+  }
+  if [ ! -s "${MOD_ZIMAGE_FILE}" ]; then
+    echo "ERROR: extracted ${MOD_ZIMAGE_FILE} is empty!" >"${LOG_FILE}"
+    rm -f "${MOD_ZIMAGE_FILE}"
+    exit 1
+  fi
   echo -n "..."
 else
   echo -n "."

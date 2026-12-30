@@ -25,19 +25,23 @@ jobs:
 
       - name: Check Issues
         shell: python
+        env:
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
         run: |
           # -*- coding: utf-8 -*-
           import json
           import os
-          import subprocess
+          import uuid
 
           def set_env(name, value):
-              subprocess.call(f'echo "{name}<<EOF" >> $GITHUB_ENV', shell=True)
-              subprocess.call(f'echo "{value}" >> $GITHUB_ENV', shell=True)
-              subprocess.call(f'echo "EOF" >> $GITHUB_ENV', shell=True)
-  
-          issuetitle = """${{ github.event.issue.title }}"""
-          issuebody = """${{ github.event.issue.body }}"""
+              delim = f"EOF_{uuid.uuid4().hex}"
+              env_path = os.environ["GITHUB_ENV"]
+              with open(env_path, "a", encoding="utf-8") as env_file:
+                  env_file.write(f"{name}<<{delim}\n{value}\n{delim}\n")
+
+          issuetitle = os.environ.get("ISSUE_TITLE", "")
+          issuebody = os.environ.get("ISSUE_BODY", "")
 
           iscustom = 'false'
           warinfo = 'false'
@@ -60,9 +64,11 @@ jobs:
           try:
             if issuetitle.strip().lower().startswith('custom'):
               jsonbody = json.loads(issuebody)
-              iscustom = 'true'
-              for k in fields:
-                fields[k] = jsonbody.get(k, "")
+              if isinstance(jsonbody, dict):
+                iscustom = 'true'
+                for k in fields:
+                  val = jsonbody.get(k, "")
+                  fields[k] = str(val) if val is not None else ""
           except Exception:
             pass
 

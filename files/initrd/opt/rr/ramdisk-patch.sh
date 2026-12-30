@@ -113,7 +113,7 @@ for PE in "${PATCHS[@]}"; do
   [ ${RET} -ne 0 ] && exit 1
 done
 # for DSM 7.3
-sed -i 's#/usr/syno/sbin/broadcom_update.sh#/usr/syno/sbin/broadcom_update.sh.rr#g' "${RAMDISK_PATH}/linuxrc.syno.impl"
+[ -f "${RAMDISK_PATH}/linuxrc.syno.impl" ] && sed -i 's#/usr/syno/sbin/broadcom_update.sh#/usr/syno/sbin/broadcom_update.sh.rr#g' "${RAMDISK_PATH}/linuxrc.syno.impl"
 # LKM
 gzip -dc "${LKMS_PATH}/rp-${PLATFORM}-${KPRE:+${KPRE}-}${KVER}-${LKM}.ko.gz" >"${RAMDISK_PATH}/usr/lib/modules/rp.ko" 2>"${LOG_FILE}" || exit 1
 if [ "$(echo "${KVER:-4}" | cut -d'.' -f1)" -lt 5 ]; then
@@ -141,7 +141,8 @@ echo "Create addons.sh" >"${LOG_FILE}"
   echo "export LOADERVERSION=\"${RR_VERSION}\""
   echo "export PLATFORM=\"${PLATFORM}\""
   echo "export MODEL=\"${MODEL}\""
-  echo "export PRODUCTVERL=\"${PRODUCTVERL}\""
+  echo "export PRODUCTVER=\"${PRODUCTVER}\""
+  echo "export PRODUCTVERL=\"${PRODUCTVER}\""
   echo "export MLINK=\"${PATURL}\""
   echo "export MCHECKSUM=\"${PATSUM}\""
   echo "export LAYOUT=\"${LAYOUT}\""

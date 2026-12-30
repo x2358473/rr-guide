@@ -50,12 +50,12 @@ if [ -f "${PART1_PATH}/.upgraded" ]; then
     PRODUCTVER="$(readConfigKey "productver" "${USER_CONFIG_FILE}")"
     PATURL="$(readConfigKey "paturl" "${USER_CONFIG_FILE}")"
     PATSUM="$(readConfigKey "patsum" "${USER_CONFIG_FILE}")"
-    ./menu.sh reconfiguringM "${MODEL}" "${PLATFORM}" || {
+    "${WORK_PATH}/menu.sh" reconfiguringM "${MODEL}" "${PLATFORM}" || {
       echo -e "$(TEXT "Reconfiguration failed!")"
       exit 1
     }
     if [ -n "${PRODUCTVER}" ] && [ -n "${PATURL}" ]; then
-      ./menu.sh reconfiguringV "${PRODUCTVER}" "${PATURL}" "${PATSUM}" || {
+      "${WORK_PATH}/menu.sh" reconfiguringV "${PRODUCTVER}" "${PATURL}" "${PATSUM}" || {
         echo -e "$(TEXT "Reconfiguration failed!")"
         exit 1
       }
@@ -267,10 +267,7 @@ fi
 #   fi
 # fi
 if [ "${DT}" = "true" ] && ! echo "purley broadwellnkv2 epyc7002 epyc7003 epyc7003ntb geminilakenk icelaked r1000nk v1000nk" | grep -wq "${PLATFORM}"; then
-  if ! echo "${CMDLINE['modprobe.blacklist']}" | grep -q "mpt3sas"; then
-    [ ! "${CMDLINE['modprobe.blacklist']}" = "" ] && CMDLINE['modprobe.blacklist']+=","
-    CMDLINE['modprobe.blacklist']+="mpt3sas"
-  fi
+  CMDLINE['modprobe.blacklist']="$(mergeModBlacklist "${CMDLINE['modprobe.blacklist']}" "mpt3sas")"
 #else
 #  CMDLINE['scsi_mod.scan']="sync"  # TODO: redpill panic of vmware scsi? (add to cmdline)
 fi
@@ -307,7 +304,12 @@ while IFS=': ' read -r KEY VALUE; do
 done <<<"$(readConfigMap "network" "${USER_CONFIG_FILE}")"
 
 while IFS=': ' read -r KEY VALUE; do
-  [ -n "${KEY}" ] && CMDLINE["${KEY}"]="${VALUE}"
+  [ -z "${KEY}" ] && continue
+  if [ "${KEY}" = "modprobe.blacklist" ]; then
+    CMDLINE["${KEY}"]="$(mergeModBlacklist "${CMDLINE[${KEY}]}" "${VALUE}")"
+  else
+    CMDLINE["${KEY}"]="${VALUE}"
+  fi
 done <<<"$(readConfigMap "cmdline" "${USER_CONFIG_FILE}")"
 
 # Prepare command line
@@ -376,20 +378,23 @@ if [ "${DIRECT}" = "true" ] || echo "parallels xen" | grep -qw "${MEV:-physical}
   _bootwait || exit 0
 
   # grubenv file limit is 1024 bytes.
-  grub-editenv "${USER_RSYSENVFILE}" create
-  grub-editenv "${USER_RSYSENVFILE}" set rr_version="${WTITLE}"
-  grub-editenv "${USER_RSYSENVFILE}" set rr_booting="${BTITLE}"
-  grub-editenv "${USER_RSYSENVFILE}" set dsm_model="${MODEL}(${PLATFORM})"
-  grub-editenv "${USER_RSYSENVFILE}" set dsm_version="${PRODUCTVER}(${BUILDNUM}$([ "${SMALLNUM:-0}" = "0" ] || echo "u${SMALLNUM:-0}"))"
-  grub-editenv "${USER_RSYSENVFILE}" set dsm_kernel="${KERNEL}"
-  grub-editenv "${USER_RSYSENVFILE}" set dsm_lkm="${LKM}"
-  grub-editenv "${USER_RSYSENVFILE}" set sys_mev="${MEV:-physical}"
-  grub-editenv "${USER_RSYSENVFILE}" set sys_dmi="${DMI}"
-  grub-editenv "${USER_RSYSENVFILE}" set sys_cpu="${CPU}"
-  grub-editenv "${USER_RSYSENVFILE}" set sys_mem="${MEM}"
+  grub-editenv "${USER_RSYSENVFILE}" create || true
+  grub-editenv "${USER_RSYSENVFILE}" set rr_version="${WTITLE}" || true
+  grub-editenv "${USER_RSYSENVFILE}" set rr_booting="${BTITLE}" || true
+  grub-editenv "${USER_RSYSENVFILE}" set dsm_model="${MODEL}(${PLATFORM})" || true
+  grub-editenv "${USER_RSYSENVFILE}" set dsm_version="${PRODUCTVER}(${BUILDNUM}$([ "${SMALLNUM:-0}" = "0" ] || echo "u${SMALLNUM:-0}"))" || true
+  grub-editenv "${USER_RSYSENVFILE}" set dsm_kernel="${KERNEL}" || true
+  grub-editenv "${USER_RSYSENVFILE}" set dsm_lkm="${LKM}" || true
+  grub-editenv "${USER_RSYSENVFILE}" set sys_mev="${MEV:-physical}" || true
+  grub-editenv "${USER_RSYSENVFILE}" set sys_dmi="${DMI:0:120}" || true
+  grub-editenv "${USER_RSYSENVFILE}" set sys_cpu="${CPU:0:120}" || true
+  grub-editenv "${USER_RSYSENVFILE}" set sys_mem="${MEM}" || true
 
   CMDLINE_DIRECT=$(echo "${CMDLINE_LINE}" | sed 's/>/\\\\>/g') # Escape special chars
-  grub-editenv "${USER_GRUBENVFILE}" set dsm_cmdline="${CMDLINE_DIRECT}" next_entry="direct"
+  if ! grub-editenv "${USER_GRUBENVFILE}" set dsm_cmdline="${CMDLINE_DIRECT}" next_entry="direct"; then
+    printf "\033[1;41m%s\033[0m\n" "$(printf "$(TEXT "Failed to write %s (dsm_cmdline is %d bytes; grubenv limit is 1024 bytes). Disable directboot or trim cmdline/network entries.")" "${USER_GRUBENVFILE}" "${#CMDLINE_DIRECT}")"
+    exit 1
+  fi
 
   rrBootStage direct-reboot
   printf "\033[1;33m%s\033[0m\n" "$(TEXT "Reboot to boot directly in DSM")"
@@ -412,6 +417,9 @@ else
   elif [[ "${MEV}" = "kvm" || "${MEV}" = "qemu" ]] &&
     ! grep -Eq '(^|[[:space:]])(recovery|force_junior)([[:space:]]|$)' /proc/cmdline; then
     # Give initramfs networking one shared window during normal VM startup.
+    if [ ! -f "/.dockerenv" ]; then
+      [ ! -f /var/run/dhcpcd/pid ] && /etc/init.d/S41dhcpcd restart >/dev/null 2>&1 || true
+    fi
     _wait_for_vm_network "${ETHX}" "${BOOTIPWAIT}"
   else
     printf "$(TEXT "Checking Connect.")"

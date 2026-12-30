@@ -11,6 +11,7 @@
 RR_VERSION="26.9.0"
 RR_RELEASE=""
 RR_TITLE="RR v${RR_VERSION}"
+RR_REPO="https://github.com/x2358473/rr-guide"
 
 # Define paths
 # CHROOT_PATH: Defined during PC debugging.

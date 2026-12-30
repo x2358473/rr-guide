@@ -254,6 +254,7 @@ function reconfiguringM() {
   respP="${2}"
   local BASEMODEL="${MODEL}"
   local BASEPLATFORM="${PLATFORM}"
+  local BASEPRODUCTVER="${PRODUCTVER}"
 
   MODEL="${respM}"
   writeConfigKey "model" "${MODEL}" "${USER_CONFIG_FILE}"
@@ -284,7 +285,7 @@ function reconfiguringM() {
     # Remove old files
     rm -f "${ORI_ZIMAGE_FILE}" "${ORI_RDGZ_FILE}" "${MOD_ZIMAGE_FILE}" "${MOD_RDGZ_FILE}" >/dev/null 2>&1 || true
     rm -f "${PART1_PATH}/grub_cksum.syno" "${PART1_PATH}/GRUB_VER" "${PART2_PATH}/"* >/dev/null 2>&1 || true
-    rm -f "${PART3_PATH}/dl/${MODEL}-${PRODUCTVER}.pat" >/dev/null 2>&1 || true
+    [ -n "${BASEMODEL}" ] && [ -n "${BASEPRODUCTVER}" ] && rm -f "${PART3_PATH}/dl/${BASEMODEL}-${BASEPRODUCTVER}.pat" >/dev/null 2>&1 || true
   else
     if [ -z "${SN}" ]; then
       SN="$(generateSerial "${MODEL}")"
@@ -324,8 +325,8 @@ function productversMenu() {
     [ $? -ne 0 ] && return 0
   fi
 
-  if ! grep -qw "movbe" "/proc/cpuinfo" && awk "BEGIN {exit !($resp > 7.2)}"; then
-    MSG="$(printf "$(TEXT "The current version %s is not supported on this CPU. Do you want to continue?")" "${PRODUCTVER}")"
+  if ! grep -qw "movbe" "/proc/cpuinfo" && [ "${resp}" != "7.2" ] && [ "$(printf '%s\n%s\n' "7.2" "${resp}" | sort -V | head -n 1)" = "7.2" ]; then
+    MSG="$(printf "$(TEXT "The current version %s is not supported on this CPU. Do you want to continue?")" "${resp}")"
     DIALOG --ret 0 --title "$(TEXT "Product Version")" \
       --yesno "${MSG}" 0 0
     [ $? -ne 0 ] && return 0
@@ -470,7 +471,7 @@ function reconfiguringV() {
     # Remove old files
     rm -f "${ORI_ZIMAGE_FILE}" "${ORI_RDGZ_FILE}" "${MOD_ZIMAGE_FILE}" "${MOD_RDGZ_FILE}" >/dev/null 2>&1 || true
     rm -f "${PART1_PATH}/grub_cksum.syno" "${PART1_PATH}/GRUB_VER" "${PART2_PATH}/"* >/dev/null 2>&1 || true
-    rm -f "${PART3_PATH}/dl/${MODEL}-${PRODUCTVER}.pat" >/dev/null 2>&1 || true
+    [ -n "${MODEL}" ] && [ -n "${PRODUCTVER}" ] && rm -f "${PART3_PATH}/dl/${MODEL}-${PRODUCTVER}.pat" >/dev/null 2>&1 || true
   fi
 
   touch "${PART1_PATH}/.build"
@@ -609,22 +610,22 @@ function ParsePat() {
       break
     fi
 
+    setConfigFromDSM "${UNTAR_PAT_PATH}"
+    if [ $? -ne 0 ]; then
+      rm -rf "${UNTAR_PAT_PATH}"
+      break
+    fi
+
     mkdir -p "${PART3_PATH}/dl"
     # Check disk space left
     SPACELEFT=$(df -m "${PART3_PATH}" 2>/dev/null | awk 'NR==2 {print $4}')
-    # Discover remote file size
+    # Discover local file size
     FILESIZE=$(du -sm "${PAT_PATH}" 2>/dev/null | awk '{print $1}')
     if [ ${FILESIZE:-0} -ge ${SPACELEFT:-0} ]; then
       # No disk space to copy, mv it to dl
       mv -f "${PAT_PATH}" "${PART3_PATH}/dl/${MODEL}-${PRODUCTVER}.pat"
     else
       cp -f "${PAT_PATH}" "${PART3_PATH}/dl/${MODEL}-${PRODUCTVER}.pat"
-    fi
-
-    setConfigFromDSM "${UNTAR_PAT_PATH}"
-    if [ $? -ne 0 ]; then
-      rm -rf "${UNTAR_PAT_PATH}"
-      break
     fi
 
     writeConfigKey "paturl" "#PARSEPAT" "${USER_CONFIG_FILE}"
@@ -1985,7 +1986,7 @@ function resetDSMPassword() {
       sed -i "s|^${M_USER}:[^:]*|${M_USER}:${NEWPASSWD}|" "${TMP_PATH}/mdX/etc/shadow"
       sed -i "/^${M_USER}:/ s/^\(${M_USER}:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:\)[^:]*:/\1:/" "${TMP_PATH}/mdX/etc/shadow"
       sed -i "s|status=on|status=off|g" "${TMP_PATH}/mdX/usr/syno/etc/packages/SecureSignIn/preference/${M_USER}/method.config" 2>/dev/null
-      sed -i "s|list=*$|list=|; s|type=*$|type=none|" "${TMP_PATH}/mdX/usr/syno/etc/packages/SecureSignIn/secure_signin.conf" 2>/dev/null
+      sed -i "s|list=.*$|list=|; s|type=.*$|type=none|" "${TMP_PATH}/mdX/usr/syno/etc/packages/SecureSignIn/secure_signin.conf" 2>/dev/null
 
       mkdir -p "${TMP_PATH}/mdX/usr/rr/once.d"
       {
@@ -1994,7 +1995,7 @@ function resetDSMPassword() {
         echo "synowebapi -s --exec api=SYNO.SecureSignIn.AMFA.Policy method=set version=1 type='\"none\"'"
         echo "synowebapi -s --exec api=SYNO.Core.SmartBlock method=set version=1 enabled=false untrust_try=5 untrust_minute=1 untrust_lock=30 trust_try=10 trust_minute=1 trust_lock=30"
         echo "synowebapi -s --exec api=SYNO.SecureSignIn.Method.Admin method=reset version=1 account='\"${M_USER}\"' keep_amfa_settings=true"
-      } >"${TMP_PATH}/mdX/usr/rr/once.d/addNewDSMUser.sh"
+      } >"${TMP_PATH}/mdX/usr/rr/once.d/resetDSMPassword.sh"
 
       sync
       echo "true" >"${TMP_PATH}/isOk"
@@ -2027,6 +2028,14 @@ function addNewDSMUser() {
   [ $? -ne 0 ] && return 1
   username="$(sed -n '1p' "${TMP_PATH}/resp" 2>/dev/null)"
   password="$(sed -n '2p' "${TMP_PATH}/resp" 2>/dev/null)"
+  if [ -z "${username}" ] || [ -z "${password}" ]; then
+    DIALOG --title "$(TEXT "Advanced")" \
+      --msgbox "$(TEXT "Username and password cannot be empty.")" 0 0
+    return 1
+  fi
+  local Q_USER Q_PASS
+  printf -v Q_USER '%q' "${username}"
+  printf -v Q_PASS '%q' "${password}"
   rm -f "${TMP_PATH}/isOk"
   (
     mkdir -p "${TMP_PATH}/mdX"
@@ -2038,8 +2047,8 @@ function addNewDSMUser() {
       mkdir -p "${TMP_PATH}/mdX/usr/rr/once.d"
       {
         echo "#!/usr/bin/env bash"
-        echo "if synouser --enum local | grep -q ^${username}\$; then synouser --setpw ${username} ${password}; else synouser --add ${username} ${password} rr 0 user@rr.com 1; fi"
-        echo "synogroup --memberadd administrators ${username}"
+        echo "if synouser --enum local | grep -Fqx -- ${Q_USER}; then synouser --setpw ${Q_USER} ${Q_PASS}; else synouser --add ${Q_USER} ${Q_PASS} rr 0 user@rr.com 1; fi"
+        echo "synogroup --memberadd administrators ${Q_USER}"
       } >"${TMP_PATH}/mdX/usr/rr/once.d/addNewDSMUser.sh"
       sync
       echo "true" >"${TMP_PATH}/isOk"
@@ -2465,7 +2474,7 @@ function cloneBootloaderDisk() {
     return 1
   fi
   TODESK="${resp}"
-  SIZE=$(df -m "${TODESK}" 2>/dev/null | awk 'NR==2 {print $2}')
+  SIZE=$(($(blockdev --getsize64 "${TODESK}" 2>/dev/null || echo 0) / 1024 / 1024))
   if [ ${SIZE:-0} -lt 1536 ]; then
     DIALOG --title "$(TEXT "Settings")" \
       --msgbox "$(printf "$(TEXT "Disk %s size is less than 2GB and cannot be cloned!")" "${TODESK}")" 0 0
@@ -2711,7 +2720,7 @@ function InstallDevTools() {
     break
   done 2>&1 | DIALOG --title "$(TEXT "Settings")" \
     --progressbox "$(TEXT "opkg installing ...")" 20 100
-  MSG=$([ -f "${LOG_FILE}" ] && printf "%s\n%s:\n%s\n" "$(TEXT "opkg install failed.")" "$(TEXT "Error")" "$(cat "${DTC_ERRLOG}")" || echo "$(TEXT "opkg install complete.")")
+  MSG=$([ -f "${LOG_FILE}" ] && printf "%s\n%s:\n%s\n" "$(TEXT "opkg install failed.")" "$(TEXT "Error")" "$(cat "${LOG_FILE}")" || echo "$(TEXT "opkg install complete.")")
   DIALOG --title "$(TEXT "Settings")" \
     --msgbox "${MSG}" 0 0
   return 0
@@ -2878,7 +2887,18 @@ function setWirelessAccount() {
               MACR="$(cat /sys/class/net/${N}/address 2>/dev/null | sed 's/://g')"
               IPR="$(readConfigKey "network.${MACR}" "${USER_CONFIG_FILE}")"
               if [ -n "${IPR}" ]; then
-                ip addr add ${IPR}/24 dev ${N}
+                IFS='/' read -r -a IPRA <<<"${IPR}"
+                ip addr flush dev "${N}" 2>/dev/null || true
+                ip addr add "${IPRA[0]}/${IPRA[1]:-"255.255.255.0"}" dev "${N}" 2>/dev/null || true
+                if [ -n "${IPRA[2]}" ]; then
+                  ip route replace default via "${IPRA[2]}" dev "${N}" 2>/dev/null || true
+                fi
+                DNSSRV="${IPRA[3]:-${IPRA[2]:-}}"
+                if [ -n "${DNSSRV}" ]; then
+                  touch /etc/resolv.conf 2>/dev/null || true
+                  sed -i -E "/^[[:space:]]*nameserver[[:space:]]+${DNSSRV//./\\\\.}[[:space:]]*$/d" /etc/resolv.conf 2>/dev/null || true
+                  echo "nameserver ${DNSSRV}" >>/etc/resolv.conf 2>/dev/null || true
+                fi
                 sleep 1
               fi
             done
@@ -2971,7 +2991,6 @@ function changePassword() {
   DIALOG --title "$(TEXT "Settings")" \
     --infobox "$(TEXT "Setting ...")" 20 100
   resp="$(cat "${TMP_PATH}/resp" 2>/dev/null)"
-  [ -z "${resp}" ] && return 1
   local STRPASSWD NEWPASSWD
   STRPASSWD="${resp}"
   # local NEWPASSWD="$(python3 -c "from passlib.hash import sha512_crypt;pw=\"${STRPASSWD:-rr}\";print(sha512_crypt.using(rounds=5000).hash(pw))")"
@@ -3655,8 +3674,7 @@ function updateRR() {
     rm -rf "${TMP_PATH}/update"
     return 1
   fi
-  rm -f "${1}"
-  # Check checksums
+  # Check checksums (keep archive until all checks and space checks succeed)
   (cd "${TMP_PATH}/update" && sha256sum --status -c sha256sum)
   if [ $? -ne 0 ]; then
     MSG="$(TEXT "Checksum do not match!")"
@@ -3678,8 +3696,10 @@ function updateRR() {
     fi
   fi
 
-  SIZENEW=0
-  SIZEOLD=0
+  SIZENEW_P1=0
+  SIZEOLD_P1=0
+  SIZENEW_P3=0
+  SIZEOLD_P3=0
   while IFS=': ' read -r KEY VALUE; do
     VALUE="${VALUE#/}" # Remove leading slash
     VALUE="${VALUE%/}" # Remove trailing slash
@@ -3701,18 +3721,36 @@ function updateRR() {
     fi
     FSNEW=$(du -sm "${TMP_PATH}/update/${VALUE}" 2>/dev/null | awk '{print $1}')
     FSOLD=$(du -sm "/${VALUE}" 2>/dev/null | awk '{print $1}')
-    SIZENEW=$((SIZENEW + ${FSNEW:-0}))
-    SIZEOLD=$((SIZEOLD + ${FSOLD:-0}))
+    case "/${VALUE}" in
+      "${PART1_PATH}"/* | /mnt/p1/*)
+        SIZENEW_P1=$((SIZENEW_P1 + ${FSNEW:-0}))
+        SIZEOLD_P1=$((SIZEOLD_P1 + ${FSOLD:-0}))
+        ;;
+      *)
+        SIZENEW_P3=$((SIZENEW_P3 + ${FSNEW:-0}))
+        SIZEOLD_P3=$((SIZEOLD_P3 + ${FSOLD:-0}))
+        ;;
+    esac
   done <<<"$(readConfigMap "replace" "${TMP_PATH}/update/update-list.yml")"
 
-  SIZESPL=$(df -m "${PART3_PATH}" 2>/dev/null | awk 'NR==2 {print $4}')
-  if [ ${SIZENEW:-0} -ge $((${SIZEOLD:-0} + ${SIZESPL:-0})) ]; then
-    MSG="$(printf "$(TEXT "Failed to install due to insufficient remaining disk space on local hard drive, consider reallocate your disk %s with at least %sM.")" "${PART3_PATH}" "$((${SIZENEW:-0} - ${SIZEOLD:-0} - ${SIZESPL:-0}))")"
+  SIZESPL_P1=$(df -m "${PART1_PATH}" 2>/dev/null | awk 'NR==2 {print $4}')
+  if [ ${SIZENEW_P1:-0} -gt $((${SIZEOLD_P1:-0} + ${SIZESPL_P1:-0})) ]; then
+    MSG="$(printf "$(TEXT "Failed to install due to insufficient remaining disk space on local hard drive, consider reallocate your disk %s with at least %sM.")" "${PART1_PATH}" "$((${SIZENEW_P1:-0} - ${SIZEOLD_P1:-0} - ${SIZESPL_P1:-0}))")"
     DIALOG --title "${T}" \
       --msgbox "${MSG}" 0 0
     rm -rf "${TMP_PATH}/update"
     return 1
   fi
+  SIZESPL_P3=$(df -m "${PART3_PATH}" 2>/dev/null | awk 'NR==2 {print $4}')
+  if [ ${SIZENEW_P3:-0} -ge $((${SIZEOLD_P3:-0} + ${SIZESPL_P3:-0})) ]; then
+    MSG="$(printf "$(TEXT "Failed to install due to insufficient remaining disk space on local hard drive, consider reallocate your disk %s with at least %sM.")" "${PART3_PATH}" "$((${SIZENEW_P3:-0} - ${SIZEOLD_P3:-0} - ${SIZESPL_P3:-0}))")"
+    DIALOG --title "${T}" \
+      --msgbox "${MSG}" 0 0
+    rm -rf "${TMP_PATH}/update"
+    return 1
+  fi
+
+  rm -f "${1}"
 
   MSG="$(TEXT "Installing new files ...")"
   DIALOG --title "${T}" \
@@ -3722,6 +3760,7 @@ function updateRR() {
     [ -f "${F}" ] && rm -f "${F}"
     [ -d "${F}" ] && rm -rf "${F}"
   done <<<"$(readConfigArray "remove" "${TMP_PATH}/update/update-list.yml")"
+  local COPY_FAILED=0
   while IFS=': ' read -r KEY VALUE; do
     VALUE="${VALUE#/}" # Remove leading slash
     VALUE="${VALUE%/}" # Remove trailing slash
@@ -3729,7 +3768,10 @@ function updateRR() {
     if [ "${KEY: -1}" = "/" ]; then
       rm -rf "/${VALUE}/"*
       mkdir -p "/${VALUE}/"
-      cp -rf "${TMP_PATH}/update/${VALUE}/". "/${VALUE}/"
+      if ! cp -rf "${TMP_PATH}/update/${VALUE}/". "/${VALUE}/" 2>"${LOG_FILE}"; then
+        COPY_FAILED=1
+        break
+      fi
       if [ "$(realpath "/${VALUE}/")" = "$(realpath "${MODULES_PATH}")" ]; then
         if [ -n "${PLATFORM}" ] && [ -n "${PRODUCTVER}" ] && [ -n "${KVER}" ]; then
           writeConfigKey "modules" "{}" "${USER_CONFIG_FILE}"
@@ -3738,10 +3780,19 @@ function updateRR() {
       fi
     else
       mkdir -p "$(dirname "/${VALUE}")"
-      cp -f "${TMP_PATH}/update/${VALUE}" "/${VALUE}"
+      if ! cp -f "${TMP_PATH}/update/${VALUE}" "/${VALUE}" 2>"${LOG_FILE}"; then
+        COPY_FAILED=1
+        break
+      fi
     fi
   done <<<"$(readConfigMap "replace" "${TMP_PATH}/update/update-list.yml")"
   rm -rf "${TMP_PATH}/update"
+  if [ ${COPY_FAILED} -ne 0 ]; then
+    MSG="$(printf "%s\n%s:\n%s\n" "$(TEXT "Error installing update files.")" "$(TEXT "Error")" "$(cat "${LOG_FILE}" 2>/dev/null)")"
+    DIALOG --title "${T}" \
+      --msgbox "${MSG}" 0 0
+    return 1
+  fi
   touch "${PART1_PATH}/.upgraded"
   touch "${PART1_PATH}/.build"
   sync
@@ -3772,7 +3823,6 @@ function updateAddons() {
       --msgbox "${MSG}" 0 0
     return 1
   fi
-  rm -f "${1}"
   for F in $(LC_ALL=C printf '%s\n' ${TMP_PATH}/update/*.addon | sort -V); do
     [ ! -e "${F}" ] && continue
     ADDON=$(basename "${F}" .addon)
@@ -3789,11 +3839,19 @@ function updateAddons() {
     MSG="$(printf "$(TEXT "Failed to install due to insufficient remaining disk space on local hard drive, consider reallocate your disk %s with at least %sM.")" "$(dirname "${ADDONS_PATH}")" "$((${SIZENEW:-0} - ${SIZEOLD:-0} - ${SIZESPL:-0}))")"
     DIALOG --title "${T}" \
       --msgbox "${MSG}" 0 0
+    rm -rf "${TMP_PATH}/update"
     return 1
   fi
 
+  rm -f "${1}"
   rm -rf "${ADDONS_PATH}/"*
-  cp -rf "${TMP_PATH}/update/"* "${ADDONS_PATH}/"
+  if ! cp -rf "${TMP_PATH}/update/"* "${ADDONS_PATH}/" 2>"${LOG_FILE}"; then
+    rm -rf "${TMP_PATH}/update"
+    MSG="$(printf "%s\n%s:\n%s\n" "$(TEXT "Error installing update files.")" "$(TEXT "Error")" "$(cat "${LOG_FILE}" 2>/dev/null)")"
+    DIALOG --title "${T}" \
+      --msgbox "${MSG}" 0 0
+    return 1
+  fi
   rm -rf "${TMP_PATH}/update"
   touch "${PART1_PATH}/.build"
   sync
@@ -3821,7 +3879,6 @@ function updateModules() {
       --msgbox "${MSG}" 0 0
     return 1
   fi
-  rm -f "${1}"
   SIZENEW="$(du -sm "${TMP_PATH}/update" 2>/dev/null | awk '{print $1}')"
   SIZEOLD="$(du -sm "${MODULES_PATH}" 2>/dev/null | awk '{print $1}')"
   SIZESPL=$(df -m "${MODULES_PATH}" 2>/dev/null | awk 'NR==2 {print $4}')
@@ -3829,11 +3886,19 @@ function updateModules() {
     MSG="$(printf "$(TEXT "Failed to install due to insufficient remaining disk space on local hard drive, consider reallocate your disk %s with at least %sM.")" "$(dirname "${MODULES_PATH}")" "$((${SIZENEW:-0} - ${SIZEOLD:-0} - ${SIZESPL:-0}))")"
     DIALOG --title "${T}" \
       --msgbox "${MSG}" 0 0
+    rm -rf "${TMP_PATH}/update"
     return 1
   fi
 
+  rm -f "${1}"
   rm -rf "${MODULES_PATH}/"*
-  cp -rf "${TMP_PATH}/update/"* "${MODULES_PATH}/"
+  if ! cp -rf "${TMP_PATH}/update/"* "${MODULES_PATH}/" 2>"${LOG_FILE}"; then
+    rm -rf "${TMP_PATH}/update"
+    MSG="$(printf "%s\n%s:\n%s\n" "$(TEXT "Error installing update files.")" "$(TEXT "Error")" "$(cat "${LOG_FILE}" 2>/dev/null)")"
+    DIALOG --title "${T}" \
+      --msgbox "${MSG}" 0 0
+    return 1
+  fi
   if [ -n "${PLATFORM}" ] && [ -n "${PRODUCTVER}" ] && [ -n "${KVER}" ]; then
     writeConfigKey "modules" "{}" "${USER_CONFIG_FILE}"
     mergeConfigModules "$(getAllModules "${PLATFORM}" "${KPRE:+${KPRE}-}${KVER}" | awk '{print $1}')" "${USER_CONFIG_FILE}"
@@ -3865,7 +3930,6 @@ function updateLKMs() {
       --msgbox "${MSG}" 0 0
     return 1
   fi
-  rm -f "${1}"
   SIZENEW="$(du -sm "${TMP_PATH}/update" 2>/dev/null | awk '{print $1}')"
   SIZEOLD="$(du -sm "${LKMS_PATH}" 2>/dev/null | awk '{print $1}')"
   SIZESPL=$(df -m "${LKMS_PATH}" 2>/dev/null | awk 'NR==2 {print $4}')
@@ -3873,11 +3937,19 @@ function updateLKMs() {
     MSG="$(printf "$(TEXT "Failed to install due to insufficient remaining disk space on local hard drive, consider reallocate your disk %s with at least %sM.")" "$(dirname "${LKMS_PATH}")" "$((${SIZENEW:-0} - ${SIZEOLD:-0} - ${SIZESPL:-0}))")"
     DIALOG --title "${T}" \
       --msgbox "${MSG}" 0 0
+    rm -rf "${TMP_PATH}/update"
     return 1
   fi
 
+  rm -f "${1}"
   rm -rf "${LKMS_PATH}/"*
-  cp -rf "${TMP_PATH}/update/"* "${LKMS_PATH}/"
+  if ! cp -rf "${TMP_PATH}/update/"* "${LKMS_PATH}/" 2>"${LOG_FILE}"; then
+    rm -rf "${TMP_PATH}/update"
+    MSG="$(printf "%s\n%s:\n%s\n" "$(TEXT "Error installing update files.")" "$(TEXT "Error")" "$(cat "${LOG_FILE}" 2>/dev/null)")"
+    DIALOG --title "${T}" \
+      --msgbox "${MSG}" 0 0
+    return 1
+  fi
   rm -rf "${TMP_PATH}/update"
   touch "${PART1_PATH}/.build"
   sync
@@ -3905,7 +3977,6 @@ function updateCKs() {
       --msgbox "${MSG}" 0 0
     return 1
   fi
-  rm -f "${1}"
   SIZENEW="$(du -sm "${TMP_PATH}/update" 2>/dev/null | awk '{print $1}')"
   SIZEOLD="$(du -sm "${CKS_PATH}" 2>/dev/null | awk '{print $1}')"
   SIZESPL=$(df -m "${CKS_PATH}" 2>/dev/null | awk 'NR==2 {print $4}')
@@ -3913,11 +3984,19 @@ function updateCKs() {
     MSG="$(printf "$(TEXT "Failed to install due to insufficient remaining disk space on local hard drive, consider reallocate your disk %s with at least %sM.")" "$(dirname "${CKS_PATH}")" "$((${SIZENEW:-0} - ${SIZEOLD:-0} - ${SIZESPL:-0}))")"
     DIALOG --title "${T}" \
       --msgbox "${MSG}" 0 0
+    rm -rf "${TMP_PATH}/update"
     return 1
   fi
 
+  rm -f "${1}"
   rm -rf "${CKS_PATH}/"*
-  cp -rf "${TMP_PATH}/update/"* "${CKS_PATH}/"
+  if ! cp -rf "${TMP_PATH}/update/"* "${CKS_PATH}/" 2>"${LOG_FILE}"; then
+    rm -rf "${TMP_PATH}/update"
+    MSG="$(printf "%s\n%s:\n%s\n" "$(TEXT "Error installing update files.")" "$(TEXT "Error")" "$(cat "${LOG_FILE}" 2>/dev/null)")"
+    DIALOG --title "${T}" \
+      --msgbox "${MSG}" 0 0
+    return 1
+  fi
   if [ "${KERNEL}" = "custom" ] && [ -n "${PLATFORM}" ] && [ -n "${PRODUCTVER}" ] && [ -n "${KVER}" ]; then
     writeConfigKey "modules" "{}" "${USER_CONFIG_FILE}"
     mergeConfigModules "$(getAllModules "${PLATFORM}" "${KPRE:+${KPRE}-}${KVER}" | awk '{print $1}')" "${USER_CONFIG_FILE}"
@@ -3974,14 +4053,18 @@ function updateMenu() {
 
     case "$(cat "${TMP_PATH}/resp" 2>/dev/null)" in
       a)
+        RR_UPDATE_REPO="$(readConfigKey "rr_repo" "${USER_CONFIG_FILE}")"
+        RR_UPDATE_REPO="${RR_UPDATE_REPO:-${RR_REPO:-https://github.com/x2358473/rr-guide}}"
         F="$(checkUpdateFile "updateall")"
-        [ -z "${F}" ] && downloadExts "$(TEXT "All")" "${CUR_RR_VER:-None}" "https://github.com/RROrg/rr" "updateall"
+        [ -z "${F}" ] && downloadExts "$(TEXT "All")" "${CUR_RR_VER:-None}" "${RR_UPDATE_REPO}" "updateall"
         F="$(checkUpdateFile "updateall")"
         [ -n "${F}" ] && updateRR "${F}" && rm -f ${PART3_PATH}/updateall*.zip ${TMP_PATH}/updateall*.zip
         ;;
       r)
+        RR_UPDATE_REPO="$(readConfigKey "rr_repo" "${USER_CONFIG_FILE}")"
+        RR_UPDATE_REPO="${RR_UPDATE_REPO:-${RR_REPO:-https://github.com/x2358473/rr-guide}}"
         F="$(checkUpdateFile "update")"
-        [ -z "${F}" ] && downloadExts "$(TEXT "RR")" "${CUR_RR_VER:-None}" "https://github.com/RROrg/rr" "update"
+        [ -z "${F}" ] && downloadExts "$(TEXT "RR")" "${CUR_RR_VER:-None}" "${RR_UPDATE_REPO}" "update"
         F="$(checkUpdateFile "update")"
         [ -n "${F}" ] && updateRR "${F}" && rm -f ${PART3_PATH}/update*.zip ${TMP_PATH}/update*.zip
         ;;
@@ -4058,7 +4141,7 @@ function updateMenu() {
         else
           case "${USER_FILE}" in
             *update*.zip)
-              rm -f ${PART3_PATH}/modules*.zip ${TMP_PATH}/update*.zip
+              rm -f ${PART3_PATH}/update*.zip ${TMP_PATH}/update*.zip
               updateRR "${USER_FILE}"
               ;;
             *addons*.zip)

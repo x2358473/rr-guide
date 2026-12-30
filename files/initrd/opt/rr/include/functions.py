@@ -114,6 +114,138 @@ def __fullversion(ver):
     return f'{a}.{b}.{c}-{d}-{e}'
 
 
+def _walk_payload(node):
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from _walk_payload(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _walk_payload(item)
+
+
+def _get_info_entries(data):
+    if not isinstance(data, dict):
+        return []
+    info = data.get("info", {})
+    if isinstance(info, dict):
+        return [info]
+    if isinstance(info, list):
+        return [item for item in info if isinstance(item, dict)]
+    return []
+
+
+def _get_info_list(data, key):
+    values = []
+    for item in _get_info_entries(data):
+        value = item.get(key, [])
+        if isinstance(value, list):
+            values.extend(value)
+    return values
+
+
+def _get_system_item(data):
+    for info in _get_info_entries(data):
+        for item in _walk_payload(info):
+            files = item.get("files")
+            if not isinstance(files, list) or not files:
+                continue
+            if not isinstance(files[0], dict) or "url" not in files[0]:
+                continue
+            if all(key in item for key in ("build_ver", "build_num", "nano")):
+                return item
+    return None
+
+
+def _pat_version_key(item):
+    dname = str(item.get("dname", ""))
+    build_ver = item.get("build_ver", "")
+    build_num = item.get("build_num", "")
+    buildnano = item.get("nano", 0)
+    required_ver = item.get("required_ver", build_ver)
+    if "enterprise" in dname.lower():
+        return __fullversion(f"{required_ver}-{build_num}-{buildnano}")
+    return __fullversion(f"{build_ver}-{build_num}-{buildnano}")
+
+
+def _extract_pats_from_payload(data, version, fetch_info=None, fetch_steps=None, check_url=None):
+    pats = {}
+    system_item = _get_system_item(data)
+    if not system_item:
+        return pats
+
+    ver_parts = version.split('.')
+    has_major = len(ver_parts) > 0 and bool(ver_parts[0])
+    has_minor = len(ver_parts) > 1 and bool(ver_parts[1])
+
+    build_num = system_item["build_num"]
+    first_file = system_item["files"][0]
+    V = _pat_version_key(system_item)
+    if V not in pats:
+        pats[V] = {
+            'url': first_file['url'].split('?')[0],
+            'sum': first_file.get('checksum', '0' * 32)
+        }
+
+    pub_vers = [
+        I['build']
+        for I in _get_info_list(data, 'pubVers')
+        if isinstance(I, dict) and 'build' in I
+    ]
+    from_ver = min(pub_vers) if pub_vers else build_num
+
+    for I in _get_info_list(data, 'productVers'):
+        if not isinstance(I, dict) or 'version' not in I:
+            continue
+        if not str(I['version']).startswith(version):
+            continue
+        if (not has_major or not has_minor) and fetch_info is not None:
+            parts_tmp = str(I['version']).split('.')
+            major_tmp = f"&major={parts_tmp[0]}" if len(parts_tmp) > 0 and parts_tmp[0] else ""
+            minor_tmp = f"&minor={parts_tmp[1]}" if len(parts_tmp) > 1 and parts_tmp[1] else ""
+            data_tmp = fetch_info(major_tmp, minor_tmp)
+            system_item_tmp = _get_system_item(data_tmp) if data_tmp else None
+            if system_item_tmp:
+                tmp_file = system_item_tmp['files'][0]
+                V = _pat_version_key(system_item_tmp)
+                if V not in pats:
+                    pats[V] = {
+                        'url': tmp_file['url'].split('?')[0],
+                        'sum': tmp_file.get('checksum', '0' * 32)
+                    }
+
+        if fetch_steps is None:
+            continue
+        versions_list = I.get('versions', [])
+        if not isinstance(versions_list, list):
+            continue
+        for J in versions_list:
+            if not isinstance(J, dict) or 'build' not in J:
+                continue
+            data_steps = fetch_steps(from_ver, J['build'])
+            if not isinstance(data_steps, dict):
+                continue
+            for S in data_steps.get('upgrade_steps', []):
+                if not isinstance(S, dict):
+                    continue
+                if not S.get('full_patch') or not str(S.get('build_ver', '')).startswith(version):
+                    continue
+                step_files = S.get('files')
+                if not isinstance(step_files, list) or not step_files or not isinstance(step_files[0], dict) or 'url' not in step_files[0]:
+                    continue
+                V = _pat_version_key(S)
+                if V not in pats:
+                    pat_url = step_files[0]['url'].split('?')[0]
+                    if check_url is not None and not check_url(pat_url):
+                        continue
+                    pats[V] = {
+                        'url': pat_url,
+                        'sum': step_files[0].get('checksum', '0' * 32)
+                    }
+
+    return pats
+
+
 @cli.command()
 @click.option("-d", "--data", type=str, callback=mutually_exclusive_options, is_eager=True, help="The data of QRCode.")
 @click.option("-f", "--file", type=str, callback=mutually_exclusive_options, is_eager=True, help="The file of QRCode.")
@@ -288,88 +420,60 @@ def getpats4mv(model, version):
     session.mount("https://", adapter)
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
+    endpoints = [
+        ("www.synology.com", "https://www.synology.com/api/support/findDownloadInfo?lang=zh-tw", "https://www.synology.com/api/support/findUpgradeSteps?"),
+        ("www.synology.cn", "https://www.synology.cn/api/support/findDownloadInfo?lang=zh-cn", "https://www.synology.cn/api/support/findUpgradeSteps?"),
+    ]
+    ver_parts = version.split('.')
+    major = f"&major={ver_parts[0]}" if len(ver_parts) > 0 and ver_parts[0] else ""
+    minor = f"&minor={ver_parts[1]}" if len(ver_parts) > 1 and ver_parts[1] else ""
+    product = model.replace('+', '%2B')
+
     pats = {}
-    try:
-        _resolve_and_set_hosts("www.synology.com")
-        urlInfo = "https://www.synology.com/api/support/findDownloadInfo?lang=zh-tw"
-        urlSteps = "https://www.synology.com/api/support/findUpgradeSteps?"
-        #_resolve_and_set_hosts("www.synology.cn")
-        #urlInfo = "https://www.synology.cn/api/support/findDownloadInfo?lang=zh-cn"
-        #urlSteps = "https://www.synology.cn/api/support/findUpgradeSteps?"
+    for host, urlInfo, urlSteps in endpoints:
+        try:
+            _resolve_and_set_hosts(host)
+            req = session.get(f"{urlInfo}&product={product}{major}{minor}", timeout=10, verify=False)
+            req.raise_for_status()
+            req.encoding = "utf-8"
+            data = json.loads(req.text)
 
-        major = f"&major={version.split('.')[0]}" if len(version.split('.')) > 0 else ""
-        minor = f"&minor={version.split('.')[1]}" if len(version.split('.')) > 1 else ""
-        req = session.get(f"{urlInfo}&product={model.replace('+', '%2B')}{major}{minor}", timeout=10, verify=False)
-        req.encoding = "utf-8"
-        data = json.loads(req.text)
+            def _fetch_info(major_tmp, minor_tmp, _url_info=urlInfo):
+                try:
+                    req_tmp = session.get(f"{_url_info}&product={product}{major_tmp}{minor_tmp}", timeout=10, verify=False)
+                    if req_tmp.status_code != 200:
+                        return None
+                    req_tmp.encoding = "utf-8"
+                    return json.loads(req_tmp.text)
+                except Exception as err:
+                    click.echo(f"Error: {err}", err=True)
+                    return None
 
-        dname = data['info']['system']['detail'][0]['items'][0]['dname']
-        build_ver = data['info']['system']['detail'][0]['items'][0]['build_ver']
-        build_num = data['info']['system']['detail'][0]['items'][0]['build_num']
-        buildnano = data['info']['system']['detail'][0]['items'][0]['nano']
-        required_ver = data['info']['system']['detail'][0]['items'][0]['required_ver']
-        if "enterprise" in dname.lower():
-            V = __fullversion(f"{required_ver}-{build_num}-{buildnano}")
-        else:
-            V = __fullversion(f"{build_ver}-{build_num}-{buildnano}")
-        if V not in pats:
-            pats[V] = {
-                'url': data['info']['system']['detail'][0]['items'][0]['files'][0]['url'].split('?')[0],
-                'sum': data['info']['system']['detail'][0]['items'][0]['files'][0].get('checksum', '0' * 32)
-            }
+            def _fetch_steps(from_ver, to_ver, _url_steps=urlSteps):
+                try:
+                    req_steps = session.get(f"{_url_steps}&product={product}&from_ver={from_ver}&to_ver={to_ver}", timeout=10, verify=False)
+                    if req_steps.status_code != 200:
+                        return None
+                    req_steps.encoding = "utf-8"
+                    return json.loads(req_steps.text)
+                except Exception as err:
+                    click.echo(f"Error: {err}", err=True)
+                    return None
 
-        from_ver = min(I['build'] for I in data['info']['pubVers'])
+            def _check_url(pat_url):
+                try:
+                    req_pat = session.head(pat_url, timeout=10, verify=False)
+                    return req_pat.status_code != 403
+                except Exception:
+                    return True
 
-        for I in data['info']['productVers']:
-            if not I['version'].startswith(version):
-                continue
-            if not major or not minor:
-                majorTmp = f"&major={I['version'].split('.')[0]}" if len(I['version'].split('.')) > 0 else ""
-                minorTmp = f"&minor={I['version'].split('.')[1]}" if len(I['version'].split('.')) > 1 else ""
-                reqTmp = session.get(f"{urlInfo}&product={model.replace('+', '%2B')}{majorTmp}{minorTmp}", timeout=10, verify=False)
-                reqTmp.encoding = "utf-8"
-                dataTmp = json.loads(reqTmp.text)
-
-                dname = dataTmp['info']['system']['detail'][0]['items'][0]['dname']
-                build_ver = dataTmp['info']['system']['detail'][0]['items'][0]['build_ver']
-                build_num = dataTmp['info']['system']['detail'][0]['items'][0]['build_num']
-                buildnano = dataTmp['info']['system']['detail'][0]['items'][0]['nano']
-                required_ver = dataTmp['info']['system']['detail'][0]['items'][0]['required_ver']
-                if "enterprise" in dname.lower():
-                    V = __fullversion(f"{required_ver}-{build_num}-{buildnano}")
-                else:
-                    V = __fullversion(f"{build_ver}-{build_num}-{buildnano}")
-                if V not in pats:
-                    pats[V] = {
-                        'url': dataTmp['info']['system']['detail'][0]['items'][0]['files'][0]['url'].split('?')[0],
-                        'sum': dataTmp['info']['system']['detail'][0]['items'][0]['files'][0].get('checksum', '0' * 32)
-                    }
-
-            for J in I['versions']:
-                to_ver = J['build']
-                reqSteps = session.get(f"{urlSteps}&product={model.replace('+', '%2B')}&from_ver={from_ver}&to_ver={to_ver}", timeout=10, verify=False)
-                if reqSteps.status_code != 200:
-                    continue
-                reqSteps.encoding = "utf-8"
-                dataSteps = json.loads(reqSteps.text)
-                for S in dataSteps['upgrade_steps']:
-                    if not S.get('full_patch') or not S['build_ver'].startswith(version):
-                        continue
-                    if "enterprise" in S['dname'].lower():
-                        V = __fullversion(f"{S['required_ver']}-{S['build_num']}-{S['nano']}")
-                    else:
-                        V = __fullversion(f"{S['build_ver']}-{S['build_num']}-{S['nano']}")
-                    if V not in pats:
-                        reqPat = session.head(S['files'][0]['url'].split('?')[0], timeout=10, verify=False)
-                        if reqPat.status_code == 403:
-                            continue
-                        pats[V] = {
-                            'url': S['files'][0]['url'].split('?')[0],
-                            'sum': S['files'][0].get('checksum', '0' * 32)
-                        }
-    except Exception as e:
-        # click.echo(f"Error: {e}")
-        pass
+            pats = _extract_pats_from_payload(data, version, _fetch_info, _fetch_steps, _check_url)
+            if pats:
+                break
+            click.echo(f"Error: Failed to find system release info for {model} {version} on {host}", err=True)
+        except Exception as e:
+            click.echo(f"Error: {host}: {e}", err=True)
+            continue
 
     pats = {k: pats[k] for k in sorted(pats.keys(), reverse=True)}
     print(json.dumps(pats, indent=4))

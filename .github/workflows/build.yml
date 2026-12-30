@@ -30,6 +30,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Install pinned yq for config tests
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/rr-tools"
+          cd "$RUNNER_TEMP/rr-tools"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_amd64 -o yq
+          echo '129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973  yq' | sha256sum -c -
+          chmod +x yq
+          echo "$PWD" >> "$GITHUB_PATH"
+
       - name: Run syntax and regression tests
         shell: bash
         run: |
@@ -37,10 +48,20 @@ jobs:
           bash -n files/initrd/opt/rr/boot.sh
           bash -n files/initrd/opt/rr/init.sh
           bash -n files/initrd/opt/rr/ramdisk-patch.sh
+          bash -n files/initrd/opt/rr/zimage-patch.sh
+          bash -n files/initrd/opt/rr/menu.sh
+          bash -n files/initrd/opt/rr/include/consts.sh
+          bash -n files/initrd/opt/rr/include/functions.sh
           bash -n files/initrd/opt/rr/include/modules.sh
+          bash -n files/initrd/opt/rr/include/configFile.sh
+          bash -n files/initrd/opt/rr/include/userConfigEditor.sh
           bash -n scripts/func.sh
+          bash -n scripts/pve.sh
+          python3 -m py_compile files/initrd/opt/rr/include/functions.py files/initrd/opt/rr/rrctl
           bash tests/test_realtek_blacklist.sh
-          python3 -m unittest discover -s tests -p 'test_driver_plan.py' -v
+          bash tests/test_edit_user_config.sh
+          bash tests/test_p0_fixes.sh
+          python3 -m unittest discover -s tests -p 'test_*.py' -v
 
       - name: Install build dependencies
         run: |
@@ -84,7 +105,12 @@ jobs:
           rm -f upstream.zip
 
           . scripts/func.sh
-          convertpo2mo "files/initrd/opt/rr/lang"
+          rm -rf work/initrd_overlay
+          cp -a files/initrd work/initrd_overlay
+          convertpo2mo "work/initrd_overlay/opt/rr/lang"
+          find work/initrd_overlay/opt/rr/lang -type f \( -name '*.po' -o -name '*.pot' \) -delete
+          sed -i -E "s|^RR_VERSION=.*|RR_VERSION=\"${BUILD_VER}\"|" work/initrd_overlay/opt/rr/include/consts.sh
+          grep -q "^RR_VERSION=\"${BUILD_VER}\"$" work/initrd_overlay/opt/rr/include/consts.sh
 
           LOOPX=""
           cleanup() {
@@ -107,7 +133,7 @@ jobs:
           printf '%s\n' "${BUILD_VER}" | sudo tee /tmp/mnt/p1/RR_VERSION >/dev/null
 
           sudo cp -f /tmp/mnt/p3/initrd-rr work/initrd-rr
-          repackInitrd "work/initrd-rr" "files/initrd"
+          repackInitrd "work/initrd-rr" "work/initrd_overlay"
           test -s work/initrd-rr
           sudo cp -f work/initrd-rr /tmp/mnt/p3/initrd-rr
 

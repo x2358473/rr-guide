@@ -6,7 +6,7 @@
 # See /LICENSE for more information.
 #
 
-REPO="https://github.com/RROrg/rr"
+REPO="https://github.com/x2358473/rr-guide"
 
 # 参数
 ONBOOT=1      # 开机启动，默认1
@@ -20,7 +20,7 @@ IMG=""        # 本地镜像路径，默认空
 
 usage() {
   echo "Usage: $0 [--onboot <0|1>] [--efi <0|1>] [--bltype <sata|usb|nvme>] [--storage <name>]"
-  echo "          [--v9ppath <path>] [--vfsdirid <dirid>] [--tag <tag>] [--img <path>]"
+  echo "          [--v9ppath <path>] [--vfsdirid <dirid>] [--tag <tag>] [--img <path>] [--repo <url>]"
   echo ""
   echo "  --onboot <0|1>             Enable VM on boot, default 1 (enable)"
   echo "  --efi <0|1>                Enable UEFI boot, default 1 (enable)"
@@ -30,9 +30,10 @@ usage() {
   echo "  --vfsdirid <dirid>         Set to <dirid> to mount virtio fs share"
   echo "  --tag <tag>                Image tag, download latest release if not set"
   echo "  --img <path>               Local image path, use local image if set"
+  echo "  --repo <url>               GitHub repository URL, default https://github.com/x2358473/rr-guide"
 }
 
-ARGS=$(getopt -o '' --long onboot:,efi:,bltype:,storage:,v9ppath:,vfsdirid:,tag:,img: -n "$0" -- "$@")
+ARGS=$(getopt -o '' --long onboot:,efi:,bltype:,storage:,v9ppath:,vfsdirid:,tag:,img:,repo: -n "$0" -- "$@")
 if [ $? -ne 0 ]; then
   usage
   exit 1
@@ -77,6 +78,11 @@ while true; do
     --img)
       IMG="$2"
       [ -f "${IMG}" ] && IMG="$(realpath "${IMG}")" || IMG=""
+      shift 2
+      ;;
+    --repo)
+      local_repo="${2%/}"
+      [ -n "${local_repo}" ] && REPO="${local_repo}"
       shift 2
       ;;
     --)

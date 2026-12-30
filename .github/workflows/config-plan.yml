@@ -1,15 +1,37 @@
 name: Config and driver plan
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/config-plan.yml'
+      - 'files/initrd/opt/rr/boot.sh'
+      - 'files/initrd/opt/rr/init.sh'
+      - 'files/initrd/opt/rr/ramdisk-patch.sh'
+      - 'files/initrd/opt/rr/zimage-patch.sh'
+      - 'files/initrd/opt/rr/menu.sh'
+      - 'files/initrd/opt/rr/include/*.sh'
+      - 'files/initrd/opt/rr/include/functions.py'
+      - 'files/initrd/opt/rr/platforms.yml'
+      - 'files/initrd/opt/rr/rrctl'
+      - 'scripts/func.sh'
+      - 'scripts/pve.sh'
+      - 'docs/modules*.json'
+      - 'tests/test_*'
   pull_request:
     paths:
       - '.github/workflows/config-plan.yml'
       - 'files/initrd/opt/rr/boot.sh'
-      - 'files/initrd/opt/rr/include/modules.sh'
-      - 'files/initrd/opt/rr/platforms.yml'
+      - 'files/initrd/opt/rr/init.sh'
+      - 'files/initrd/opt/rr/ramdisk-patch.sh'
+      - 'files/initrd/opt/rr/zimage-patch.sh'
       - 'files/initrd/opt/rr/menu.sh'
-      - 'files/initrd/opt/rr/include/configFile.sh'
-      - 'files/initrd/opt/rr/include/userConfigEditor.sh'
+      - 'files/initrd/opt/rr/include/*.sh'
+      - 'files/initrd/opt/rr/include/functions.py'
+      - 'files/initrd/opt/rr/platforms.yml'
       - 'files/initrd/opt/rr/rrctl'
+      - 'scripts/func.sh'
+      - 'scripts/pve.sh'
       - 'docs/modules*.json'
       - 'tests/test_*'
   workflow_dispatch:
@@ -38,10 +60,19 @@ jobs:
       - name: Test configuration edits and driver preview
         run: |
           bash -n files/initrd/opt/rr/boot.sh
-          bash -n files/initrd/opt/rr/include/modules.sh
+          bash -n files/initrd/opt/rr/init.sh
+          bash -n files/initrd/opt/rr/ramdisk-patch.sh
+          bash -n files/initrd/opt/rr/zimage-patch.sh
           bash -n files/initrd/opt/rr/menu.sh
+          bash -n files/initrd/opt/rr/include/consts.sh
+          bash -n files/initrd/opt/rr/include/functions.sh
+          bash -n files/initrd/opt/rr/include/modules.sh
           bash -n files/initrd/opt/rr/include/configFile.sh
           bash -n files/initrd/opt/rr/include/userConfigEditor.sh
+          bash -n scripts/func.sh
+          bash -n scripts/pve.sh
+          python3 -m py_compile files/initrd/opt/rr/include/functions.py files/initrd/opt/rr/rrctl
           bash tests/test_realtek_blacklist.sh
           bash tests/test_edit_user_config.sh
-          python3 -m unittest discover -s tests -p 'test_driver_plan.py' -v
+          bash tests/test_p0_fixes.sh
+          python3 -m unittest discover -s tests -p 'test_*.py' -v

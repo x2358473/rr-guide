@@ -234,6 +234,33 @@ function getdepends() {
 }
 
 ###############################################################################
+# Merge one or more comma-separated modprobe.blacklist lists, preserving order
+# and deduplicating exact module names.
+function mergeModBlacklist() {
+  local RAW=""
+  local ARG TOKEN PART RESULT=""
+  local IFS_OLD="${IFS}"
+  for ARG in "$@"; do
+    [ -z "${ARG}" ] && continue
+    IFS=','
+    for PART in ${ARG}; do
+      IFS="${IFS_OLD}"
+      TOKEN="$(printf '%s' "${PART}" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+      [ -z "${TOKEN}" ] && continue
+      case ",${RESULT}," in
+        *",${TOKEN},"*) ;;
+        *)
+          [ -n "${RESULT}" ] && RESULT+=","
+          RESULT+="${TOKEN}"
+          ;;
+      esac
+    done
+    IFS="${IFS_OLD}"
+  done
+  printf '%s\n' "${RESULT}"
+}
+
+###############################################################################
 # Append r8169_lk to modprobe.blacklist when r8168 is selected and the host has
 # a Realtek NIC claimed by both r8168 and r8169_lk, without any r8169_lk-only NIC.
 # 1 - current comma-separated blacklist
@@ -270,10 +297,7 @@ function resolveRealtekModBlacklist() {
   fi
 
   if [ "${HAS_R8168_MOD}" -eq 1 ] && [ "${HAS_R8168_NIC}" -eq 1 ] && [ "${HAS_R8169_LK_ONLY}" -eq 0 ]; then
-    if ! printf '%s\n' "${CURRENT}" | grep -Eq '(^|,)r8169_lk(,|$)'; then
-      [ -n "${CURRENT}" ] && CURRENT+=","
-      CURRENT+="r8169_lk"
-    fi
+    CURRENT="$(mergeModBlacklist "${CURRENT}" "r8169_lk")"
   fi
 
   printf '%s\n' "${CURRENT}"
