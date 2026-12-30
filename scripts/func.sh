@@ -296,59 +296,75 @@ function repackInitrd() {
   PLUGIN_PATH="$(realpath "${PLUGIN_PATH}")"
   OUTPUT_PATH="$(realpath "${OUTPUT_PATH}")"
 
-  local RDXZ_PATH
+  local RDXZ_PATH ERR_LOG OUTPUT_TMP=""
   RDXZ_PATH="$(mktemp -d "${TMPDIR:-/tmp}/rr-rdxz.XXXXXX")" || return 1
-  local OUTPUT_TMP=""
+  ERR_LOG="$(mktemp "${TMPDIR:-/tmp}/rr-rdxz-err.XXXXXX")" || {
+    sudo rm -rf "${RDXZ_PATH}"
+    return 1
+  }
   _cleanup_rdxz() {
     sudo rm -rf "${RDXZ_PATH}"
-    [ -n "${OUTPUT_TMP}" ] && rm -f "${OUTPUT_TMP}"
+    if [ -n "${OUTPUT_TMP}" ]; then
+      rm -f "${OUTPUT_TMP}"
+    fi
+    if [ -n "${ERR_LOG}" ]; then
+      rm -f "${ERR_LOG}"
+    fi
+    return 0
+  }
+  _fail_rdxz() {
+    local MSG="${1:-repackInitrd failed}"
+    echo "ERROR: ${MSG}" >&2
+    if [ -s "${ERR_LOG}" ]; then
+      cat "${ERR_LOG}" >&2
+    fi
+    _cleanup_rdxz
+    return 1
   }
 
   local INITRD_FORMAT
   INITRD_FORMAT=$(file -b --mime-type "${INITRD_FILE}")
 
   case "${INITRD_FORMAT}" in
-    *'x-cpio'*) (set -o pipefail && cd "${RDXZ_PATH}" && sudo cpio -idm <"${INITRD_FILE}") >/dev/null 2>&1 || { _cleanup_rdxz; return 1; } ;;
-    *'x-xz'*) (set -o pipefail && cd "${RDXZ_PATH}" && xz -dc "${INITRD_FILE}" | sudo cpio -idm) >/dev/null 2>&1 || { _cleanup_rdxz; return 1; } ;;
-    *'x-lz4'*) (set -o pipefail && cd "${RDXZ_PATH}" && lz4 -dc "${INITRD_FILE}" | sudo cpio -idm) >/dev/null 2>&1 || { _cleanup_rdxz; return 1; } ;;
-    *'x-lzma'*) (set -o pipefail && cd "${RDXZ_PATH}" && lzma -dc "${INITRD_FILE}" | sudo cpio -idm) >/dev/null 2>&1 || { _cleanup_rdxz; return 1; } ;;
-    *'x-bzip2'*) (set -o pipefail && cd "${RDXZ_PATH}" && bzip2 -dc "${INITRD_FILE}" | sudo cpio -idm) >/dev/null 2>&1 || { _cleanup_rdxz; return 1; } ;;
-    *'gzip'*) (set -o pipefail && cd "${RDXZ_PATH}" && gzip -dc "${INITRD_FILE}" | sudo cpio -idm) >/dev/null 2>&1 || { _cleanup_rdxz; return 1; } ;;
-    *'zstd'*) (set -o pipefail && cd "${RDXZ_PATH}" && zstd -dc "${INITRD_FILE}" | sudo cpio -idm) >/dev/null 2>&1 || { _cleanup_rdxz; return 1; } ;;
+    *'x-cpio'*) (set -o pipefail && cd "${RDXZ_PATH}" && sudo cpio -idm <"${INITRD_FILE}") >/dev/null 2>"${ERR_LOG}" || { _fail_rdxz "Failed to unpack cpio initrd: ${INITRD_FILE}"; return 1; } ;;
+    *'x-xz'*) (set -o pipefail && cd "${RDXZ_PATH}" && xz -dc "${INITRD_FILE}" | sudo cpio -idm) >/dev/null 2>"${ERR_LOG}" || { _fail_rdxz "Failed to unpack xz initrd: ${INITRD_FILE}"; return 1; } ;;
+    *'x-lz4'*) (set -o pipefail && cd "${RDXZ_PATH}" && lz4 -dc "${INITRD_FILE}" | sudo cpio -idm) >/dev/null 2>"${ERR_LOG}" || { _fail_rdxz "Failed to unpack lz4 initrd: ${INITRD_FILE}"; return 1; } ;;
+    *'x-lzma'*) (set -o pipefail && cd "${RDXZ_PATH}" && lzma -dc "${INITRD_FILE}" | sudo cpio -idm) >/dev/null 2>"${ERR_LOG}" || { _fail_rdxz "Failed to unpack lzma initrd: ${INITRD_FILE}"; return 1; } ;;
+    *'x-bzip2'*) (set -o pipefail && cd "${RDXZ_PATH}" && bzip2 -dc "${INITRD_FILE}" | sudo cpio -idm) >/dev/null 2>"${ERR_LOG}" || { _fail_rdxz "Failed to unpack bzip2 initrd: ${INITRD_FILE}"; return 1; } ;;
+    *'gzip'*) (set -o pipefail && cd "${RDXZ_PATH}" && gzip -dc "${INITRD_FILE}" | sudo cpio -idm) >/dev/null 2>"${ERR_LOG}" || { _fail_rdxz "Failed to unpack gzip initrd: ${INITRD_FILE}"; return 1; } ;;
+    *'zstd'*) (set -o pipefail && cd "${RDXZ_PATH}" && zstd -dc "${INITRD_FILE}" | sudo cpio -idm) >/dev/null 2>"${ERR_LOG}" || { _fail_rdxz "Failed to unpack zstd initrd: ${INITRD_FILE}"; return 1; } ;;
     *)
-      echo "Unsupported initrd format: ${INITRD_FORMAT}" >&2
-      _cleanup_rdxz
+      _fail_rdxz "Unsupported initrd format: ${INITRD_FORMAT}"
       return 1
       ;;
   esac
 
-  sudo cp -rf "${PLUGIN_PATH}/"* "${RDXZ_PATH}/" || { _cleanup_rdxz; return 1; }
-  OUTPUT_TMP="$(mktemp "$(dirname "${OUTPUT_PATH}")/.repack.XXXXXX")" || { _cleanup_rdxz; return 1; }
+  sudo cp -rf "${PLUGIN_PATH}/"* "${RDXZ_PATH}/" 2>"${ERR_LOG}" || { _fail_rdxz "Failed to apply overlay: ${PLUGIN_PATH}"; return 1; }
+  OUTPUT_TMP="$(mktemp "$(dirname "${OUTPUT_PATH}")/.repack.XXXXXX")" || { _fail_rdxz "Failed to create temporary output file"; return 1; }
 
   # shellcheck disable=SC2024
   case "${INITRD_FORMAT}" in
-    *'x-cpio'*) (set -o pipefail && cd "${RDXZ_PATH}" && sudo find . 2>/dev/null | sudo cpio -o -H newc -R root:root >"${OUTPUT_TMP}") >/dev/null 2>&1 || { _cleanup_rdxz; return 1; } ;;
-    *'x-xz'*) (set -o pipefail && cd "${RDXZ_PATH}" && sudo find . 2>/dev/null | sudo cpio -o -H newc -R root:root | xz -9 -C crc32 -c - >"${OUTPUT_TMP}") >/dev/null 2>&1 || { _cleanup_rdxz; return 1; } ;;
-    *'x-lz4'*) (set -o pipefail && cd "${RDXZ_PATH}" && sudo find . 2>/dev/null | sudo cpio -o -H newc -R root:root | lz4 -9 -l -c - >"${OUTPUT_TMP}") >/dev/null 2>&1 || { _cleanup_rdxz; return 1; } ;;
-    *'x-lzma'*) (set -o pipefail && cd "${RDXZ_PATH}" && sudo find . 2>/dev/null | sudo cpio -o -H newc -R root:root | lzma -9 -c - >"${OUTPUT_TMP}") >/dev/null 2>&1 || { _cleanup_rdxz; return 1; } ;;
-    *'x-bzip2'*) (set -o pipefail && cd "${RDXZ_PATH}" && sudo find . 2>/dev/null | sudo cpio -o -H newc -R root:root | bzip2 -9 -c - >"${OUTPUT_TMP}") >/dev/null 2>&1 || { _cleanup_rdxz; return 1; } ;;
-    *'gzip'*) (set -o pipefail && cd "${RDXZ_PATH}" && sudo find . 2>/dev/null | sudo cpio -o -H newc -R root:root | gzip -9 -c - >"${OUTPUT_TMP}") >/dev/null 2>&1 || { _cleanup_rdxz; return 1; } ;;
-    *'zstd'*) (set -o pipefail && cd "${RDXZ_PATH}" && sudo find . 2>/dev/null | sudo cpio -o -H newc -R root:root | zstd -19 -T0 -f -c - >"${OUTPUT_TMP}") >/dev/null 2>&1 || { _cleanup_rdxz; return 1; } ;;
+    *'x-cpio'*) (set -o pipefail && cd "${RDXZ_PATH}" && sudo find . 2>/dev/null | sudo cpio -o -H newc -R root:root >"${OUTPUT_TMP}") >/dev/null 2>"${ERR_LOG}" || { _fail_rdxz "Failed to repack cpio initrd"; return 1; } ;;
+    *'x-xz'*) (set -o pipefail && cd "${RDXZ_PATH}" && sudo find . 2>/dev/null | sudo cpio -o -H newc -R root:root | xz -9 -C crc32 -c - >"${OUTPUT_TMP}") >/dev/null 2>"${ERR_LOG}" || { _fail_rdxz "Failed to repack xz initrd"; return 1; } ;;
+    *'x-lz4'*) (set -o pipefail && cd "${RDXZ_PATH}" && sudo find . 2>/dev/null | sudo cpio -o -H newc -R root:root | lz4 -9 -l -c - >"${OUTPUT_TMP}") >/dev/null 2>"${ERR_LOG}" || { _fail_rdxz "Failed to repack lz4 initrd"; return 1; } ;;
+    *'x-lzma'*) (set -o pipefail && cd "${RDXZ_PATH}" && sudo find . 2>/dev/null | sudo cpio -o -H newc -R root:root | lzma -9 -c - >"${OUTPUT_TMP}") >/dev/null 2>"${ERR_LOG}" || { _fail_rdxz "Failed to repack lzma initrd"; return 1; } ;;
+    *'x-bzip2'*) (set -o pipefail && cd "${RDXZ_PATH}" && sudo find . 2>/dev/null | sudo cpio -o -H newc -R root:root | bzip2 -9 -c - >"${OUTPUT_TMP}") >/dev/null 2>"${ERR_LOG}" || { _fail_rdxz "Failed to repack bzip2 initrd"; return 1; } ;;
+    *'gzip'*) (set -o pipefail && cd "${RDXZ_PATH}" && sudo find . 2>/dev/null | sudo cpio -o -H newc -R root:root | gzip -9 -c - >"${OUTPUT_TMP}") >/dev/null 2>"${ERR_LOG}" || { _fail_rdxz "Failed to repack gzip initrd"; return 1; } ;;
+    *'zstd'*) (set -o pipefail && cd "${RDXZ_PATH}" && sudo find . 2>/dev/null | sudo cpio -o -H newc -R root:root | zstd -19 -T0 -f -c - >"${OUTPUT_TMP}") >/dev/null 2>"${ERR_LOG}" || { _fail_rdxz "Failed to repack zstd initrd"; return 1; } ;;
     *)
-      echo "Unsupported initrd format: ${INITRD_FORMAT}" >&2
-      _cleanup_rdxz
+      _fail_rdxz "Unsupported initrd format: ${INITRD_FORMAT}"
       return 1
       ;;
   esac
 
   if [ ! -s "${OUTPUT_TMP}" ]; then
-    echo "Repacked initrd is empty: ${OUTPUT_PATH}" >&2
-    _cleanup_rdxz
+    _fail_rdxz "Repacked initrd is empty: ${OUTPUT_PATH}"
     return 1
   fi
-  mv -f "${OUTPUT_TMP}" "${OUTPUT_PATH}" || { _cleanup_rdxz; return 1; }
+  mv -f "${OUTPUT_TMP}" "${OUTPUT_PATH}" 2>/dev/null || sudo mv -f "${OUTPUT_TMP}" "${OUTPUT_PATH}" || { _fail_rdxz "Failed to move repacked initrd into place: ${OUTPUT_PATH}"; return 1; }
   OUTPUT_TMP=""
   _cleanup_rdxz
+  return 0
 }
 
 function repackImg() {

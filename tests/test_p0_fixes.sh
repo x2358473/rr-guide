@@ -156,4 +156,40 @@ grep -q '^REPO="https://github.com/x2358473/rr-guide"' "${ROOT_DIR}/scripts/pve.
 grep -q -- '--repo' "${ROOT_DIR}/scripts/pve.sh" \
   || fail "pve.sh should support --repo flag"
 
+# 4. Execution test for repackInitrd (must return 0 on success and reject unsupported format)
+(
+  sudo() { "$@"; }
+  export TMPDIR="${FIXTURE}/repack-tmp"
+  mkdir -p "${TMPDIR}" "${FIXTURE}/rd-src" "${FIXTURE}/rd-overlay/opt" "${FIXTURE}/rd-verify"
+  printf 'orig\n' >"${FIXTURE}/rd-src/hello.txt"
+  printf 'overlay-ok\n' >"${FIXTURE}/rd-overlay/opt/added.txt"
+  (cd "${FIXTURE}/rd-src" && find . | cpio -o -H newc 2>/dev/null | gzip -c >"${FIXTURE}/test-initrd.gz")
+  . "${ROOT_DIR}/scripts/func.sh" ""
+  # macOS BSD cpio rejects -R root:root without root privileges; test repackInitrd with a cpio shim that drops -R root:root
+  if ! cpio --version 2>/dev/null | grep -qi 'GNU cpio'; then
+    cpio() {
+      local ARGS=() SKIP=0 A
+      for A in "$@"; do
+        if [ "${SKIP}" -eq 1 ]; then SKIP=0; continue; fi
+        if [ "${A}" = "-R" ]; then SKIP=1; continue; fi
+        ARGS+=("${A}")
+      done
+      command cpio "${ARGS[@]}"
+    }
+  fi
+  repackInitrd "${FIXTURE}/test-initrd.gz" "${FIXTURE}/rd-overlay" \
+    || fail "repackInitrd returned non-zero on valid gzip cpio initrd"
+  [ -s "${FIXTURE}/test-initrd.gz" ] || fail "repackInitrd produced empty output"
+  (cd "${FIXTURE}/rd-verify" && gzip -dc "${FIXTURE}/test-initrd.gz" | cpio -idm >/dev/null 2>&1)
+  [ "$(cat "${FIXTURE}/rd-verify/opt/added.txt")" = "overlay-ok" ] \
+    || fail "repackInitrd did not apply overlay file"
+  [ -z "$(find "${TMPDIR}" -mindepth 1 -print)" ] || fail "repackInitrd leaked temp files"
+
+  printf 'plain-text-not-initrd\n' >"${FIXTURE}/bad-initrd"
+  if repackInitrd "${FIXTURE}/bad-initrd" "${FIXTURE}/rd-overlay" >/dev/null 2>&1; then
+    fail "repackInitrd must fail on unsupported format"
+  fi
+  [ -z "$(find "${TMPDIR}" -mindepth 1 -print)" ] || fail "repackInitrd leaked temp files on error"
+)
+
 echo "P0 regression checks passed"
