@@ -621,3 +621,155 @@ function sendWebhook() {
   curl -skL --connect-timeout 10 -X POST -H "Content-Type: application/json" -d "{\"title\":\"${MSGT}\", \"text\":\"${MSGC}\"}" "${URL}" >/dev/null 2>&1
   return $?
 }
+
+###############################################################################
+# Back up current patched DSM boot images (and user-config.yml) for rollback.
+# Skips quietly if images do not exist or free space on PART3_PATH is too low.
+function backupBootImages() {
+  [ -s "${MOD_ZIMAGE_FILE}" ] && [ -s "${MOD_RDGZ_FILE}" ] || return 0
+  local FREE_MB BAK_Z_MB=0 BAK_R_MB=0 AVAIL_MB
+  FREE_MB="$(df -m "${PART3_PATH}" 2>/dev/null | awk 'NR==2 {print $4}')"
+  case "${FREE_MB}" in '' | *[!0-9]*) FREE_MB=0 ;; esac
+  [ -f "${MOD_ZIMAGE_FILE}.bak" ] && BAK_Z_MB="$(du -m "${MOD_ZIMAGE_FILE}.bak" 2>/dev/null | awk '{print $1}')"
+  [ -f "${MOD_RDGZ_FILE}.bak" ] && BAK_R_MB="$(du -m "${MOD_RDGZ_FILE}.bak" 2>/dev/null | awk '{print $1}')"
+  AVAIL_MB=$((FREE_MB + ${BAK_Z_MB:-0} + ${BAK_R_MB:-0}))
+  if [ "${AVAIL_MB}" -lt 256 ]; then
+    return 0
+  fi
+
+  local TMP_Z="${MOD_ZIMAGE_FILE}.bak.tmp"
+  local TMP_R="${MOD_RDGZ_FILE}.bak.tmp"
+  if cp -f "${MOD_ZIMAGE_FILE}" "${TMP_Z}" 2>/dev/null && cp -f "${MOD_RDGZ_FILE}" "${TMP_R}" 2>/dev/null; then
+    mv -f "${TMP_Z}" "${MOD_ZIMAGE_FILE}.bak" && mv -f "${TMP_R}" "${MOD_RDGZ_FILE}.bak" || {
+      rm -f "${TMP_Z}" "${TMP_R}"
+      return 0
+    }
+    if [ -s "${USER_CONFIG_FILE}" ]; then
+      cp -f "${USER_CONFIG_FILE}" "${USER_CONFIG_FILE}.bak" 2>/dev/null || true
+    fi
+  else
+    rm -f "${TMP_Z}" "${TMP_R}"
+  fi
+  return 0
+}
+
+###############################################################################
+# Restore previous DSM boot images (and validated user-config.yml backup).
+function restoreBootImages() {
+  [ -s "${MOD_ZIMAGE_FILE}.bak" ] && [ -s "${MOD_RDGZ_FILE}.bak" ] || return 1
+  cp -f "${MOD_ZIMAGE_FILE}.bak" "${MOD_ZIMAGE_FILE}" || return 1
+  cp -f "${MOD_RDGZ_FILE}.bak" "${MOD_RDGZ_FILE}" || return 1
+  if [ -s "${USER_CONFIG_FILE}.bak" ]; then
+    if command -v yq >/dev/null 2>&1 && type checkConfigFile >/dev/null 2>&1; then
+      checkConfigFile "${USER_CONFIG_FILE}.bak" && cp -f "${USER_CONFIG_FILE}.bak" "${USER_CONFIG_FILE}" || true
+    else
+      cp -f "${USER_CONFIG_FILE}.bak" "${USER_CONFIG_FILE}" || true
+    fi
+  fi
+  rm -f "${PART1_PATH}/.build" "${PART1_PATH}/.upgraded"
+  return 0
+}
+
+###############################################################################
+# Redact sensitive fields from user-config.yml when exporting bug reports.
+# 1 - source yaml path
+# 2 - destination yaml path
+function sanitizeUserConfig() {
+  local SRC="${1:-}"
+  local DST="${2:-}"
+  [ -f "${SRC}" ] && [ -n "${DST}" ] || return 1
+  awk '
+    /^(sn|mac1|mac2|webhookurl|global_proxy|github_proxy):/ {
+      sub(/:.*$/, ": \"***REDACTED***\"")
+    }
+    {
+      gsub(/:\/\/[^\/:@[:space:]]+:[^\/@[:space:]]+@/, "://***:***@")
+      print
+    }
+  ' "${SRC}" >"${DST}"
+}
+
+###############################################################################
+# Emit concise pre-flight hardware/config warnings (one per line, exit 0).
+# 1 - kver, 2 - dt, 3 - emmcboot, 4 - has_nvmesystem (0|1),
+# 5 - pci_storage_text, 6 - pci_net_ids, 7 - selected_modules,
+# 8 - has_sata (0|1), 9 - has_nvme (0|1), 10 - has_mmc (0|1),
+# 11 - p1_free_mb, 12 - p3_free_mb
+function detectPreflightWarnings() {
+  local KVER="${1:-}"
+  local DT="${2:-}"
+  local EMMCBOOT="${3:-}"
+  local HAS_NVMESYSTEM="${4:-0}"
+  local PCI_STORAGE_TEXT="${5:-}"
+  local PCI_NET_IDS="${6:-}"
+  local SELECTED_MODULES="${7:-}"
+  local HAS_SATA="${8:-0}"
+  local HAS_NVME="${9:-0}"
+  local HAS_MMC="${10:-0}"
+  local P1_FREE_MB="${11:-}"
+  local P3_FREE_MB="${12:-}"
+
+  local STORAGE_LC NET_LC
+  STORAGE_LC="$(printf '%s' "${PCI_STORAGE_TEXT}" | tr '[:upper:]' '[:lower:]')"
+  NET_LC="$(printf '%s' "${PCI_NET_IDS}" | tr '[:upper:]' '[:lower:]')"
+
+  if printf '%s\n' "${STORAGE_LC}" | grep -Eq '8086:(9a0b|467f|a77f|7d0b|28c0|09ab)|kernel driver in use: vmd'; then
+    echo "Detected Intel VMD controller. Disable Intel VMD and set SATA/NVMe to AHCI in BIOS if disks are not detected."
+  fi
+
+  if [ "${EMMCBOOT}" = "true" ] && [ "${HAS_MMC}" = "0" ]; then
+    echo "No eMMC disk detected for emmcboot."
+  elif [ "${HAS_NVMESYSTEM}" = "1" ] && [ "${HAS_NVME}" = "0" ]; then
+    echo "Please insert at least one M.2 NVMe disk for system installation."
+  elif [ "${DT}" = "true" ] && [ "${HAS_SATA}" = "0" ] && [ "${HAS_NVME}" = "0" ]; then
+    echo "Please insert at least one SATA or NVMe disk for system installation."
+  elif [ "${DT}" != "true" ] && [ "${EMMCBOOT}" != "true" ] && [ "${HAS_NVMESYSTEM}" != "1" ] && [ "${HAS_SATA}" = "0" ]; then
+    echo "Please insert at least one SATA disk for system installation."
+  fi
+
+  if [ -n "${SELECTED_MODULES}" ]; then
+    if printf '%s\n' "${NET_LC}" | grep -Eq '(^|[[:space:]])10ec:(8125|3000|8162|9151)([[:space:]]|$)' && ! moduleInList "r8125" "${SELECTED_MODULES}"; then
+      echo "Detected Realtek 2.5G NIC (RTL8125 family) but module r8125 is not selected."
+    fi
+    if printf '%s\n' "${NET_LC}" | grep -Eq '(^|[[:space:]])10ec:(8126|5000)([[:space:]]|$)' && ! moduleInList "r8126" "${SELECTED_MODULES}"; then
+      echo "Detected Realtek 5G NIC (RTL8126 family) but module r8126 is not selected."
+    fi
+    if printf '%s\n' "${NET_LC}" | grep -Eq '(^|[[:space:]])10ec:(8127|0e10)([[:space:]]|$)' && ! moduleInList "r8127" "${SELECTED_MODULES}"; then
+      echo "Detected Realtek 10G NIC (RTL8127 family) but module r8127 is not selected."
+    fi
+    if printf '%s\n' "${NET_LC}" | grep -Eq '(^|[[:space:]])8086:(15f2|15f3|125b|125c|125d|125e|125f)([[:space:]]|$)' && ! moduleInList "igc" "${SELECTED_MODULES}"; then
+      echo "Detected Intel 2.5G NIC (I225/I226 family) but module igc is not selected."
+    fi
+  fi
+
+  case "${P1_FREE_MB}" in
+    '' | *[!0-9]*) ;;
+    *) [ "${P1_FREE_MB}" -lt 5 ] && echo "Low free space on loader partition p1 (${P1_FREE_MB}MB left)." ;;
+  esac
+  case "${P3_FREE_MB}" in
+    '' | *[!0-9]*) ;;
+    *) [ "${P3_FREE_MB}" -lt 128 ] && echo "Low free space on loader partition p3 (${P3_FREE_MB}MB left)." ;;
+  esac
+
+  return 0
+}
+
+###############################################################################
+# Rotate and write a compact boot diagnostic summary log with secrets redacted.
+# 1 - log directory
+# 2 - free MB on partition containing log_dir
+# 3 - summary text
+function writeBootSummaryLog() {
+  local LOG_DIR="${1:-}"
+  local FREE_MB="${2:-}"
+  local SUMMARY="${3:-}"
+  [ -z "${LOG_DIR}" ] && return 0
+  case "${FREE_MB}" in
+    '' | *[!0-9]*) ;;
+    *) [ "${FREE_MB}" -lt 5 ] && return 0 ;;
+  esac
+  mkdir -p "${LOG_DIR}" 2>/dev/null || return 0
+  [ -f "${LOG_DIR}/last-boot.log" ] && mv -f "${LOG_DIR}/last-boot.log" "${LOG_DIR}/last-boot.prev.log" 2>/dev/null || true
+  printf '%s\n' "${SUMMARY}" | sed -E 's/wpa\.psk=[^[:space:]]+/wpa.psk=***REDACTED***/g' >"${LOG_DIR}/last-boot.log" 2>/dev/null || true
+  return 0
+}

@@ -449,11 +449,20 @@ function reconfiguringV() {
     writeConfigKey "usbasinternal" "${USBASINTERNAL}" "${USER_CONFIG_FILE}"
   fi
 
-  # Delete synoinfo and reload model/build synoinfo
+  # Preserve user synoinfo customizations while applying platform defaults
+  local -A OLD_SYNOINFO
+  while IFS=': ' read -r KEY VALUE; do
+    [ -n "${KEY}" ] && OLD_SYNOINFO["${KEY}"]="${VALUE}"
+  done <<<"$(readConfigMap "synoinfo" "${USER_CONFIG_FILE}")"
   writeConfigKey "synoinfo" "{}" "${USER_CONFIG_FILE}"
   while IFS=': ' read -r KEY VALUE; do
-    writeConfigKey "synoinfo.\"${KEY}\"" "${VALUE}" "${USER_CONFIG_FILE}"
+    [ -n "${KEY}" ] && writeConfigKey "synoinfo.\"${KEY}\"" "${VALUE}" "${USER_CONFIG_FILE}"
   done <<<"$(readConfigMap "platforms.${PLATFORM}.synoinfo" "${WORK_PATH}/platforms.yml")"
+  for KEY in "${!OLD_SYNOINFO[@]}"; do
+    if [ "$(readConfigKey "synoinfo.\"${KEY}\"" "${USER_CONFIG_FILE}")" != "${OLD_SYNOINFO[${KEY}]}" ]; then
+      writeConfigKey "synoinfo.\"${KEY}\"" "${OLD_SYNOINFO[${KEY}]}" "${USER_CONFIG_FILE}"
+    fi
+  done
 
   # Check addons
   while IFS=': ' read -r ADDON PARAM; do
@@ -463,9 +472,13 @@ function reconfiguringV() {
     fi
   done <<<"$(readConfigMap "addons" "${USER_CONFIG_FILE}")"
 
-  # Rewrite modules
+  # Preserve user module selections when refreshing the catalog
+  local OLD_MODULES NEW_ALL_MODULES MERGED_MODULES
+  OLD_MODULES="$(readConfigMap "modules" "${USER_CONFIG_FILE}" 2>/dev/null | awk -F': ' '{print $1}')"
+  NEW_ALL_MODULES="$(getAllModules "${PLATFORM}" "${KPRE:+${KPRE}-}${KVER}" | awk '{print $1}')"
+  MERGED_MODULES="$(filterPreservedModules "${OLD_MODULES}" "${NEW_ALL_MODULES}")"
   writeConfigKey "modules" "{}" "${USER_CONFIG_FILE}"
-  mergeConfigModules "$(getAllModules "${PLATFORM}" "${KPRE:+${KPRE}-}${KVER}" | awk '{print $1}')" "${USER_CONFIG_FILE}"
+  mergeConfigModules "${MERGED_MODULES}" "${USER_CONFIG_FILE}"
 
   if [ ! "${BASEPATURL}" = "${paturl}" ] || [ ! "${BASEPATSUM}" = "${patsum}" ]; then
     # Remove old files
@@ -1525,6 +1538,7 @@ function make() {
       fi
       rm -f "${PART1_PATH}/.upgraded"
     fi
+    backupBootImages || true
     ${WORK_PATH}/ramdisk-patch.sh || {
       printf "%s\n%s\n%s:\n%s\n" "$(TEXT "DSM ramdisk not patched")" "$(TEXT "Please upgrade the bootloader version and try again.")" "$(TEXT "Error")" "$(cat "${LOG_FILE}")" >"${LOG_FILE}"
       return 1
@@ -2681,10 +2695,7 @@ function reportBugs() {
   fi
 
   if [ -n "$(ls -A ${TMP_PATH}/logs 2>/dev/null)" ]; then
-    cp -f "${USER_CONFIG_FILE}" "${TMP_PATH}/logs/user-config.yml" 2>/dev/null
-    sed -i "s/^sn:.*/sn: \"\*\*\*\*\*\*\*\*\*\*\*\*\*\"/g" "${TMP_PATH}/logs/user-config.yml"
-    sed -i "s/^mac1:.*/mac1: \"\*\*\*\*\*\*\*\*\*\*\*\*\"/g" "${TMP_PATH}/logs/user-config.yml"
-    sed -i "s/^mac2:.*/mac2: \"\*\*\*\*\*\*\*\*\*\*\*\*\"/g" "${TMP_PATH}/logs/user-config.yml"
+    sanitizeUserConfig "${USER_CONFIG_FILE}" "${TMP_PATH}/logs/user-config.yml" 2>/dev/null || true
     inxi -c 0 -F >"${TMP_PATH}/logs/system.txt" 2>/dev/null
     tar -czf "${TMP_PATH}/logs.tar.gz" -C "${TMP_PATH}" logs
     if [ -z "${SSH_TTY}" ]; then # web
@@ -3206,6 +3217,9 @@ function advancedMenu() {
       echo "o \"$(TEXT "Remove the blocked IP database of DSM")\""
       echo "q \"$(TEXT "Disable all scheduled tasks of DSM")\""
       echo "r \"$(TEXT "Initialize DSM network settings")\""
+      if [ -s "${MOD_ZIMAGE_FILE}.bak" ] && [ -s "${MOD_RDGZ_FILE}.bak" ]; then
+        echo "R \"$(TEXT "Rollback to previous DSM build")\""
+      fi
       echo "e \"$(TEXT "Exit")\""
     } >"${TMP_PATH}/menu"
 
@@ -3417,6 +3431,24 @@ function advancedMenu() {
         ;;
       r)
         initDSMNetwork
+        NEXT="e"
+        ;;
+      R)
+        DIALOG --ret 1 --title "$(TEXT "Advanced")" \
+          --yesno "$(TEXT "Restore the previous DSM boot image and configuration backup?")" 0 0
+        if [ $? -eq 0 ]; then
+          if restoreBootImages; then
+            MODEL="$(readConfigKey "model" "${USER_CONFIG_FILE}")"
+            PRODUCTVER="$(readConfigKey "productver" "${USER_CONFIG_FILE}")"
+            BUILDNUM="$(readConfigKey "buildnum" "${USER_CONFIG_FILE}")"
+            SMALLNUM="$(readConfigKey "smallnum" "${USER_CONFIG_FILE}")"
+            DIALOG --title "$(TEXT "Advanced")" \
+              --msgbox "$(TEXT "Previous DSM build restored successfully.")" 0 0
+          else
+            DIALOG --title "$(TEXT "Advanced")" \
+              --msgbox "$(TEXT "No previous DSM build backup found or restore failed.")" 0 0
+          fi
+        fi
         NEXT="e"
         ;;
       e)
@@ -3774,8 +3806,12 @@ function updateRR() {
       fi
       if [ "$(realpath "/${VALUE}/")" = "$(realpath "${MODULES_PATH}")" ]; then
         if [ -n "${PLATFORM}" ] && [ -n "${PRODUCTVER}" ] && [ -n "${KVER}" ]; then
+          local OLD_MODULES NEW_ALL_MODULES MERGED_MODULES
+          OLD_MODULES="$(readConfigMap "modules" "${USER_CONFIG_FILE}" 2>/dev/null | awk -F': ' '{print $1}')"
+          NEW_ALL_MODULES="$(getAllModules "${PLATFORM}" "${KPRE:+${KPRE}-}${KVER}" | awk '{print $1}')"
+          MERGED_MODULES="$(filterPreservedModules "${OLD_MODULES}" "${NEW_ALL_MODULES}")"
           writeConfigKey "modules" "{}" "${USER_CONFIG_FILE}"
-          mergeConfigModules "$(getAllModules "${PLATFORM}" "${KPRE:+${KPRE}-}${KVER}" | awk '{print $1}')" "${USER_CONFIG_FILE}"
+          mergeConfigModules "${MERGED_MODULES}" "${USER_CONFIG_FILE}"
         fi
       fi
     else
@@ -3900,8 +3936,12 @@ function updateModules() {
     return 1
   fi
   if [ -n "${PLATFORM}" ] && [ -n "${PRODUCTVER}" ] && [ -n "${KVER}" ]; then
+    local OLD_MODULES NEW_ALL_MODULES MERGED_MODULES
+    OLD_MODULES="$(readConfigMap "modules" "${USER_CONFIG_FILE}" 2>/dev/null | awk -F': ' '{print $1}')"
+    NEW_ALL_MODULES="$(getAllModules "${PLATFORM}" "${KPRE:+${KPRE}-}${KVER}" | awk '{print $1}')"
+    MERGED_MODULES="$(filterPreservedModules "${OLD_MODULES}" "${NEW_ALL_MODULES}")"
     writeConfigKey "modules" "{}" "${USER_CONFIG_FILE}"
-    mergeConfigModules "$(getAllModules "${PLATFORM}" "${KPRE:+${KPRE}-}${KVER}" | awk '{print $1}')" "${USER_CONFIG_FILE}"
+    mergeConfigModules "${MERGED_MODULES}" "${USER_CONFIG_FILE}"
   fi
   rm -rf "${TMP_PATH}/update"
   touch "${PART1_PATH}/.build"
@@ -3998,8 +4038,12 @@ function updateCKs() {
     return 1
   fi
   if [ "${KERNEL}" = "custom" ] && [ -n "${PLATFORM}" ] && [ -n "${PRODUCTVER}" ] && [ -n "${KVER}" ]; then
+    local OLD_MODULES NEW_ALL_MODULES MERGED_MODULES
+    OLD_MODULES="$(readConfigMap "modules" "${USER_CONFIG_FILE}" 2>/dev/null | awk -F': ' '{print $1}')"
+    NEW_ALL_MODULES="$(getAllModules "${PLATFORM}" "${KPRE:+${KPRE}-}${KVER}" | awk '{print $1}')"
+    MERGED_MODULES="$(filterPreservedModules "${OLD_MODULES}" "${NEW_ALL_MODULES}")"
     writeConfigKey "modules" "{}" "${USER_CONFIG_FILE}"
-    mergeConfigModules "$(getAllModules "${PLATFORM}" "${KPRE:+${KPRE}-}${KVER}" | awk '{print $1}')" "${USER_CONFIG_FILE}"
+    mergeConfigModules "${MERGED_MODULES}" "${USER_CONFIG_FILE}"
   fi
 
   rm -rf "${TMP_PATH}/update"

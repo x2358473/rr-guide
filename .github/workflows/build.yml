@@ -61,6 +61,7 @@ jobs:
           bash tests/test_realtek_blacklist.sh
           bash tests/test_edit_user_config.sh
           bash tests/test_p0_fixes.sh
+          bash tests/test_p1_features.sh
           python3 -m unittest discover -s tests -p 'test_*.py' -v
 
       - name: Install build dependencies

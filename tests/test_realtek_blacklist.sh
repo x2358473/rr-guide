@@ -69,6 +69,29 @@ assert_eq "non-realtek nics" \
   "evbug,cdc_ether" \
   "$(resolveRealtekModBlacklist "evbug,cdc_ether" "r8168" "8086:1533 1af4:1000")"
 
+# 10. r8125 / r8126 / r8127 blacklist in-tree r8169 when no r8169-only NIC is present
+assert_eq "r8125 8125 id" \
+  "evbug,r8169" \
+  "$(resolveRealtekModBlacklist "evbug" "r8125" "10ec:8125")"
+assert_eq "r8125 3000 id" \
+  "evbug,r8169" \
+  "$(resolveRealtekModBlacklist "evbug" "r8125" "10ec:3000")"
+assert_eq "r8125 plus r8168" \
+  "evbug,r8169_lk,r8169" \
+  "$(resolveRealtekModBlacklist "evbug" "r8125 r8168" "10ec:8125 10ec:8168")"
+assert_eq "r8125 plus r8169-only nic keeps r8169" \
+  "evbug" \
+  "$(resolveRealtekModBlacklist "evbug" "r8125" "10ec:8125 10ec:8169")"
+assert_eq "r8126 8126 id" \
+  "evbug,r8169" \
+  "$(resolveRealtekModBlacklist "evbug" "r8126" "10ec:8126")"
+assert_eq "r8127 8127 id" \
+  "evbug,r8169" \
+  "$(resolveRealtekModBlacklist "evbug" "r8127" "10ec:8127")"
+assert_eq "r8169 dedicated nic blacklists r8169_lk" \
+  "evbug,r8169_lk" \
+  "$(resolveRealtekModBlacklist "evbug" "r8169" "10ec:8169")"
+
 # Verify platforms.yml disables SATA deep sleep inside the top-level &synoinfo block
 SYNOINFO_BLOCK="$(awk '/^synoinfo: &synoinfo$/ { in_block=1; next } in_block && /^[^[:space:]]/ { exit } in_block { print }' "${RR_DIR}/platforms.yml")"
 printf '%s\n' "${SYNOINFO_BLOCK}" | grep -qx '  sata_deep_sleep_en: "no"' \

@@ -17,8 +17,22 @@ set -e
 # Sanity check
 loaderIsConfigured || die "$(TEXT "Loader is not configured!")"
 
-# Clear logs for dbgutils addons
-rm -rf "${PART1_PATH}/logs" /sys/fs/pstore/* >/dev/null 2>&1 || true
+# Clear logs for dbgutils addons while preserving rotated boot summaries
+if [ -d "${PART1_PATH}/logs" ]; then
+  find "${PART1_PATH}/logs" -mindepth 1 ! -name 'last-boot.log' ! -name 'last-boot.prev.log' -exec rm -rf {} + >/dev/null 2>&1 || true
+fi
+rm -rf /sys/fs/pstore/* >/dev/null 2>&1 || true
+
+ROLLBACK_MODE=0
+BOOT_ZIMAGE_FILE="${MOD_ZIMAGE_FILE}"
+BOOT_RDGZ_FILE="${MOD_RDGZ_FILE}"
+if grep -Eq '(^|[[:space:]])rr_rollback([[:space:]]|$)' /proc/cmdline; then
+  if [ -s "${MOD_ZIMAGE_FILE}.bak" ] && [ -s "${MOD_RDGZ_FILE}.bak" ]; then
+    ROLLBACK_MODE=1
+    BOOT_ZIMAGE_FILE="${MOD_ZIMAGE_FILE}.bak"
+    BOOT_RDGZ_FILE="${MOD_RDGZ_FILE}.bak"
+  fi
+fi
 
 # Check if machine has EFI
 EFI=$([ -d /sys/firmware/efi ] && echo 1 || echo 0)
@@ -42,7 +56,11 @@ BTITLE+="$([ ${EFI} -eq 1 ] && echo " [UEFI]" || echo " [BIOS]")"
 BTITLE+="$([ "${BUS}" = "usb" ] && echo " [${BUS^^} flashdisk]" || echo " [${BUS^^} DoM]")"
 printf "\033[1;33m%*s\033[0m\n" $(((${#BTITLE} + COLUMNS) / 2)) "${BTITLE}"
 
-if [ -f "${PART1_PATH}/.upgraded" ]; then
+if [ "${ROLLBACK_MODE}" -eq 1 ]; then
+  printf "\033[1;43m%s\033[0m\n" "$(TEXT "Booting previous DSM image (rollback mode)")"
+fi
+
+if [ "${ROLLBACK_MODE}" -eq 0 ] && [ -f "${PART1_PATH}/.upgraded" ]; then
   MODEL="$(readConfigKey "model" "${USER_CONFIG_FILE}")"
   PLATFORM="$(readConfigKey "platform" "${USER_CONFIG_FILE}")"
   if [ -n "${MODEL}" ] && [ -n "${PLATFORM}" ]; then
@@ -64,9 +82,10 @@ if [ -f "${PART1_PATH}/.upgraded" ]; then
   rm -f "${PART1_PATH}/.upgraded"
 fi
 # Check if DSM zImage changed, patch it if necessary
-if [ -f "${PART1_PATH}/.build" ]; then
+if [ "${ROLLBACK_MODE}" -eq 0 ] && [ -f "${PART1_PATH}/.build" ]; then
   rrBootStage patch-dsm
   printf "\033[1;43m%s\033[0m\n" "$(TEXT "Repatch after configuration changed")"
+  backupBootImages || true
   ${WORK_PATH}/ramdisk-patch.sh || {
     printf "\033[1;43m%s\n%s\n%s:\n%s\033[0m\n" "$(TEXT "DSM ramdisk not patched")" "$(TEXT "Please upgrade the bootloader version and try again.")" "$(TEXT "Error")" "$(cat "${LOG_FILE}")"
     exit 1
@@ -105,18 +124,6 @@ printf "%s \033[1;36m%s\033[0m\n" "$(TEXT "DMI:     ")" "${DMI}"
 printf "%s \033[1;36m%s\033[0m\n" "$(TEXT "CPU:     ")" "${CPU}"
 printf "%s \033[1;36m%s\033[0m\n" "$(TEXT "MEM:     ")" "${MEM}"
 
-if readConfigMap "addons" "${USER_CONFIG_FILE}" | grep -q nvmesystem; then
-  # shellcheck disable=SC2010
-  [ -z "$(ls /dev/nvme* 2>/dev/null | grep -vE "${LOADER_DISK}[0-9]?$")" ] && printf "\033[1;33m*** %s ***\033[0m\n" "$(TEXT "Notice: Please insert at least one m.2 disk for system installation.")"
-else
-  # shellcheck disable=SC2010
-  [ -z "$(ls /dev/sd* 2>/dev/null | grep -vE "${LOADER_DISK}[0-9]?$")" ] && printf "\033[1;33m*** %s ***\033[0m\n" "$(TEXT "Notice: Please insert at least one sata disk for system installation.")"
-fi
-
-if checkBIOS_VT_d && [ "$(echo "${KVER:-4}" | cut -d'.' -f1)" -lt 5 ]; then
-  printf "\033[1;33m*** %s ***\033[0m\n" "$(TEXT "Notice: Please disable Intel(VT-d)/AMD(AMD-Vi) in BIOS/UEFI settings if you encounter a boot failure.")"
-fi
-
 VID="$(readConfigKey "vid" "${USER_CONFIG_FILE}")"
 PID="$(readConfigKey "pid" "${USER_CONFIG_FILE}")"
 SN="$(readConfigKey "sn" "${USER_CONFIG_FILE}")"
@@ -127,6 +134,31 @@ HDDSORT="$(readConfigKey "hddsort" "${USER_CONFIG_FILE}")"
 USBASINTERNAL="$(readConfigKey "usbasinternal" "${USER_CONFIG_FILE}")"
 EMMCBOOT="$(readConfigKey "emmcboot" "${USER_CONFIG_FILE}")"
 MODBLACKLIST="$(readConfigKey "modblacklist" "${USER_CONFIG_FILE}")"
+
+PCI_NET_IDS="$(lspci -nd ::200 2>/dev/null | grep -Eo '[0-9a-fA-F]{4}:[0-9a-fA-F]{4}' | tr '[:upper:]' '[:lower:]' | sort -u || true)"
+SELECTED_MODULES="$(readConfigMap "modules" "${USER_CONFIG_FILE}" 2>/dev/null | awk -F': ' '{print $1}' || true)"
+PCI_STORAGE_TEXT="$(lspci -nnk 2>/dev/null | grep -iA2 -E '\[(0100|0101|0102|0104|0105|0106|0107|0108)\]|8086:(9a0b|467f|a77f|7d0b|28c0|09ab)' || true)"
+HAS_NVMESYSTEM=0
+readConfigMap "addons" "${USER_CONFIG_FILE}" 2>/dev/null | grep -q nvmesystem && HAS_NVMESYSTEM=1 || true
+HAS_SATA=0
+HAS_NVME=0
+HAS_MMC=0
+# shellcheck disable=SC2010
+[ -n "$(ls /dev/sd* 2>/dev/null | grep -vE "${LOADER_DISK}[0-9]?$")" ] && HAS_SATA=1 || true
+# shellcheck disable=SC2010
+[ -n "$(ls /dev/nvme* 2>/dev/null | grep -vE "${LOADER_DISK}[0-9]?$")" ] && HAS_NVME=1 || true
+# shellcheck disable=SC2010
+[ -n "$(ls /dev/mmcblk* 2>/dev/null | grep -vE "${LOADER_DISK}p?[0-9]*$")" ] && HAS_MMC=1 || true
+P1_FREE_MB="$(df -m "${PART1_PATH}" 2>/dev/null | awk 'NR==2 {print $4}' || true)"
+P3_FREE_MB="$(df -m "${PART3_PATH}" 2>/dev/null | awk 'NR==2 {print $4}' || true)"
+
+while IFS= read -r WARN_LINE; do
+  [ -n "${WARN_LINE}" ] && printf "\033[1;33m*** %s: %s ***\033[0m\n" "$(TEXT "Notice")" "${WARN_LINE}"
+done <<<"$(detectPreflightWarnings "${KVER}" "${DT}" "${EMMCBOOT}" "${HAS_NVMESYSTEM}" "${PCI_STORAGE_TEXT}" "${PCI_NET_IDS}" "${SELECTED_MODULES}" "${HAS_SATA}" "${HAS_NVME}" "${HAS_MMC}" "${P1_FREE_MB}" "${P3_FREE_MB}" || true)"
+
+if checkBIOS_VT_d && [ "$(echo "${KVER:-4}" | cut -d'.' -f1)" -lt 5 ]; then
+  printf "\033[1;33m*** %s ***\033[0m\n" "$(TEXT "Notice: Please disable Intel(VT-d)/AMD(AMD-Vi) in BIOS/UEFI settings if you encounter a boot failure.")"
+fi
 
 declare -A CMDLINE
 
@@ -272,8 +304,6 @@ if [ "${DT}" = "true" ] && ! echo "purley broadwellnkv2 epyc7002 epyc7003 epyc70
 #  CMDLINE['scsi_mod.scan']="sync"  # TODO: redpill panic of vmware scsi? (add to cmdline)
 fi
 
-PCI_NET_IDS="$(lspci -nd ::200 2>/dev/null | grep -Eo '[0-9a-fA-F]{4}:[0-9a-fA-F]{4}' | tr '[:upper:]' '[:lower:]' | sort -u || true)"
-SELECTED_MODULES="$(readConfigMap "modules" "${USER_CONFIG_FILE}" 2>/dev/null | awk -F': ' '{print $1}' || true)"
 CMDLINE['modprobe.blacklist']="$(resolveRealtekModBlacklist "${CMDLINE['modprobe.blacklist']}" "${SELECTED_MODULES}" "${PCI_NET_IDS}")"
 
 if echo "broadwell broadwellnk broadwellnkv2 icelaked purley" | grep -wq "${PLATFORM}"; then
@@ -321,6 +351,15 @@ for KEY in "${!CMDLINE[@]}"; do
 done
 CMDLINE_LINE="$(echo "${CMDLINE_LINE}" | sed 's/^ //')" # Remove leading space
 printf "%s:\n\033[1;36m%s\033[0m\n" "$(TEXT "Cmdline")" "${CMDLINE_LINE}"
+
+BOOT_SUMMARY="$(
+  printf 'DATE: %s\nRR: %s\nMODEL: %s(%s) %s(%s) KVER=%s KERNEL=%s LKM=%s MEV=%s ROLLBACK=%s\n' \
+    "${DATE}" "${RR_TITLE}${RR_RELEASE:+(${RR_RELEASE})}" "${MODEL}" "${PLATFORM}" "${PRODUCTVER}" "${BUILDNUM}" "${KVER}" "${KERNEL}" "${LKM}" "${MEV:-physical}" "${ROLLBACK_MODE}"
+  printf 'CMDLINE: %s\n' "${CMDLINE_LINE}"
+  printf 'PCI_NET_STORAGE:\n%s\n' "$(lspci -nnk 2>/dev/null | grep -iA2 -E '\[(01[0-9a-f]{2}|02[0-9a-f]{2})\]' || true)"
+  printf 'DISKS:\n%s\n' "$(lsblk -o NAME,SIZE,TRAN,MODEL 2>/dev/null || true)"
+)"
+writeBootSummaryLog "${PART1_PATH}/logs" "${P1_FREE_MB}" "${BOOT_SUMMARY}" || true
 
 # Check if user wants to modify at this stage
 function _bootwait() {
@@ -374,7 +413,7 @@ function _wait_for_vm_network() {
 }
 
 DIRECT="$(readConfigKey "directboot" "${USER_CONFIG_FILE}")"
-if [ "${DIRECT}" = "true" ] || echo "parallels xen" | grep -qw "${MEV:-physical}"; then
+if [ "${ROLLBACK_MODE}" -eq 0 ] && { [ "${DIRECT}" = "true" ] || echo "parallels xen" | grep -qw "${MEV:-physical}"; }; then
   _bootwait || exit 0
 
   # grubenv file limit is 1024 bytes.
@@ -502,7 +541,7 @@ else
     printf "\033[1;33m%s\033[0m\n" "$(TEXT "Warning, running kexec with --noefi param, strange things will happen!!")"
     KEXECARGS+=" --noefi"
   fi
-  kexec ${KEXECARGS} -l "${MOD_ZIMAGE_FILE}" --initrd "${MOD_RDGZ_FILE}" --command-line="${CMDLINE_LINE} kexecboot" >"${LOG_FILE}" 2>&1 || dieLog
+  kexec ${KEXECARGS} -l "${BOOT_ZIMAGE_FILE}" --initrd "${BOOT_RDGZ_FILE}" --command-line="${CMDLINE_LINE} kexecboot" >"${LOG_FILE}" 2>&1 || dieLog
 
   rrBootStage dsm-kernel-loaded
   printf "\033[1;37m%s\033[0m\n" "$(TEXT "Booting ...")"
